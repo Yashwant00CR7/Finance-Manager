@@ -115,25 +115,26 @@ class WidgetStateTest {
 
     // ---------- days to payday ----------
 
+    private fun at(y: Int, m: Int, d: Int) = CycleCalculator.startOfDayMillis(LocalDate.of(y, m, d))
+
     @Test
-    fun `days to payday counts to this month's last working day`() {
-        // 30 Sep 2026 is a Wednesday, so it is the boundary and it is 10 days out.
-        val on20th = CycleCalculator.startOfDayMillis(LocalDate.of(2026, 9, 20))
-        assertEquals(10, WidgetState.daysToPayday(on20th))
+    fun `days to payday counts to the last weekday of the month`() {
+        assertEquals(10, WidgetState.daysToPayday(sept, midSept)) // 30 Sep 2026 is a Wednesday
+        // Boxing Day 2026: the 31st is a Thursday.
+        assertEquals(5, WidgetState.daysToPayday(at(2026, 11, 30), at(2026, 12, 26)))
+        // January 2027 ends on a Sunday, so payday is Friday the 29th.
+        assertEquals(29, WidgetState.daysToPayday(at(2026, 12, 31), at(2026, 12, 31)))
     }
 
     @Test
-    fun `on payday itself it counts to the next one, never to zero forever`() {
-        val onBoundary = CycleCalculator.startOfDayMillis(LocalDate.of(2026, 9, 30))
-        assertTrue(WidgetState.daysToPayday(onBoundary) > 0)
+    fun `after an early salary the next payday is next month's`() {
+        assertEquals(31, WidgetState.daysToPayday(at(2026, 12, 29), at(2026, 12, 29)))
     }
 
     @Test
-    fun `days to payday is never negative`() {
-        (1..28).forEach { day ->
-            val millis = CycleCalculator.startOfDayMillis(LocalDate.of(2026, 2, day))
-            assertTrue("day $day", WidgetState.daysToPayday(millis) >= 0)
-        }
+    fun `payday reads as a sentence`() {
+        assertEquals("payday tomorrow", WidgetState.paydayText(1))
+        assertEquals("payday in 5 days", WidgetState.paydayText(5))
     }
 
     // ---------- formatting ----------

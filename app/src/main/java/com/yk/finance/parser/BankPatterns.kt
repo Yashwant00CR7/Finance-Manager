@@ -188,6 +188,15 @@ private val KOTAK = listOf(
 
 private val SBI = listOf(
     PatternSpec(
+        id = "SBI.nach_debit.v1",
+        bank = "SBI",
+        tier = Tier.RESEARCHED,
+        direction = Direction.DEBIT,
+        // "Dear Customer, Your A/C XXXXX470326 has a debit by NACH of Rs 44,734.00 on 05/12/25. Avl Bal Rs 1,29,984.59."
+        regex = ci("""Your\s+A/C\s+$ACCT\s+has\s+a\s+debit\s+by\s+NACH\s+of\s+$CURRENCY\s*$A\s+on\s+$DATE"""),
+        evidence = "$DOC - ml/data/real.jsonl real-00825",
+    ),
+    PatternSpec(
         id = "SBI.account_debit.v1",
         bank = "SBI",
         tier = Tier.RESEARCHED,
@@ -584,6 +593,30 @@ private val SIB = listOf(
 
 private val ICICI_RESEARCHED = listOf(
     PatternSpec(
+        id = "ICICI.autopay_debit.v1",
+        bank = "ICICI",
+        tier = Tier.RESEARCHED,
+        direction = Direction.DEBIT,
+        // "Your account has been debited with Rs 649.00 towards Netflix Entertainment Ser for AutoPay MERCHANTMANDATE. RRN 421723106963. Avl Bal Rs 10,000.00-ICICI Bank"
+        // No account digits anywhere in it, which is why every ICICI auto pay used to stop
+        // in the tray. The notice sent beforehand says "will be debited" and never gets here.
+        regex = ci("""Your\s+account\s+has\s+been\s+debited\s+with\s+$CURRENCY\s*$A\s+towards\s+(?<payee>.+?)\s+for\s+Auto\s?Pay\b"""),
+        accountOptional = true,
+        evidence = "$DOC - pennywiseai TestICICIBankParser.kt, PennyTrace actual-autopay-debit.json",
+    ),
+    PatternSpec(
+        id = "ICICI.standing_instruction_paid.v1",
+        bank = "ICICI",
+        tier = Tier.RESEARCHED,
+        direction = Direction.DEBIT,
+        // "Dear Customer, we have successfully processed the payment of INR 1300.00 for Google Play, as per the Standing Instruction XVhmP8B8PB, on 30/10/2025 for your ICICI Bank Credit Card 8813."
+        regex = ci("""successfully\s+processed\s+the\s+payment\s+of\s+$CURRENCY\s*$A\s+for\s+(?<payee>.+?),\s*as\s+per\s+the\s+Standing\s+Instruction\s+\w+,\s*on\s+$DATE\s+for\s+your\s+ICICI\s+Bank\s+Credit\s+Card\s+$ACCT"""),
+        refPatterns = emptyList(),
+        balanceMeaning = BalanceMeaning.NONE,
+        isCard = true,
+        evidence = "$DOC - ml/data/real.jsonl real-00963",
+    ),
+    PatternSpec(
         id = "ICICI.acc_debit.v1",
         bank = "ICICI",
         tier = Tier.RESEARCHED,
@@ -933,7 +966,37 @@ private val AMEX = listOf(
  * specific shape is listed first. Across banks it is irrelevant, because the sender header
  * has already narrowed the field to one bank's specs by the time these are reached.
  */
+private const val UNION_SHORT =
+    """Union\s+Bank\s+of\s+India\s+A/c\s*$ACCT\s+(?:DIR)\s*$CURRENCY\s*$A\s+on\s+$DATE\s+$TIME\s+by\s+\w+\s+(?<ref>\d{6,})\s+(?<payee>[^,]+?)\s*,\s*Bal"""
+
+/**
+ * Union's shorter template. UnionRule reads the older "Debited for Rs:" sentence, which is
+ * the one that arrived on this phone; this one uses "Dr" and "Cr" and, unlike the older one,
+ * names who was paid.
+ */
+private val UNION_RESEARCHED = listOf(
+    PatternSpec(
+        id = "UNION.short_debit.v1",
+        bank = "UNION",
+        tier = Tier.RESEARCHED,
+        direction = Direction.DEBIT,
+        // "Union Bank of India A/c*1197 Dr Rs166.00 on 15-11-26 21:26 by MB 2411824259 PVR CINEMAS, Bal Rs137.57 Not U?Call ..."
+        regex = ci(UNION_SHORT.replace("DIR", "Dr")),
+        evidence = "$DOC - ml/data/real.jsonl real-00404",
+    ),
+    PatternSpec(
+        id = "UNION.short_credit.v1",
+        bank = "UNION",
+        tier = Tier.RESEARCHED,
+        direction = Direction.CREDIT,
+        // "Union Bank of India A/c*4241 Cr Rs500.00 on 15-11-26 10:05 by MB 8781875471 SAMPLE SENDER, Bal Rs637.57 Not U?Call ..."
+        regex = ci(UNION_SHORT.replace("DIR", "Cr")),
+        evidence = "$DOC - ml/data/real.jsonl real-00405",
+    ),
+)
+
 val RESEARCHED_PATTERNS: List<PatternSpec> =
+    UNION_RESEARCHED +
     HDFC + AXIS + KOTAK + SBI + INDUSIND + YES + BOB + BOI + INDIAN_BANK +
         AU + EQUITAS + IDFC + FEDERAL + RBL + BANDHAN + IDBI + SIB + ICICI_RESEARCHED +
         PNB + CANARA + BOM + CENTRAL_BANK + IOB + UCO + PSB + CUB + KARNATAKA + IPPB + HSBC + AMEX

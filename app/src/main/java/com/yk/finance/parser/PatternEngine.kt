@@ -42,6 +42,8 @@ private fun MatchResult.named(name: String, declared: Set<String>): String? {
     return collection[name]?.value
 }
 
+private val RAIL_PREFIX = Regex("""^Info(?:N?ACH|ECS|BIL)\*(?=.)""", RegexOption.IGNORE_CASE)
+
 private fun firstCapture(patterns: List<Regex>, body: String): String? =
     patterns.firstNotNullOfOrNull { it.find(body)?.groupValues?.getOrNull(1) }
         ?.trim()
@@ -68,7 +70,8 @@ internal fun applySpec(
     val declared = spec.groupNames
 
     val amount = match.named("amount", declared)?.let(::parseAmountToPaise) ?: return null
-    val account = match.named("acct", declared)?.takeIf { it.isNotBlank() } ?: return null
+    val account = match.named("acct", declared)?.takeIf { it.isNotBlank() }
+        ?: if (spec.accountOptional) "" else return null
 
     val direction = spec.direction
         ?: match.named("dir", declared)?.lowercase()?.let(DIRECTION_WORDS::get)
@@ -85,6 +88,9 @@ internal fun applySpec(
     val payee = match.named("payee", declared)?.trim()?.takeIf { it.isNotBlank() }
         ?: firstCapture(spec.payeePatterns, body)
         ?: extractGenericPayee(body, direction)
+    // "InfoNACH*EDELWEISS FINANCE LOAN EMI" is a rail and a name. Credits keep theirs whole,
+    // because a salary is recognised by that exact text when the next one lands.
+    val counterparty = if (direction == Direction.DEBIT) payee?.replace(RAIL_PREFIX, "") else payee
 
     val reference = match.named("ref", declared)?.trim()?.takeIf { it.isNotBlank() }
         ?: firstCapture(spec.refPatterns, body)
@@ -98,11 +104,11 @@ internal fun applySpec(
         direction = direction,
         amountPaise = amount,
         occurredAt = occurred.millis,
-        payee = payee,
+        payee = counterparty,
         reference = reference,
         availableBalancePaise =
             balance.takeIf { spec.balanceMeaning == BalanceMeaning.ACCOUNT_BALANCE },
-        channel = detectChannel(body),
+        channel = detectChannel(body, direction),
         raw = body,
         patternId = spec.id,
         tier = spec.tier,

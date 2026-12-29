@@ -1,6 +1,7 @@
 package com.yk.finance.domain
 
 import com.yk.finance.data.CycleBoundary
+import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -34,19 +35,25 @@ data class Period(
  * salary-cycle periods and is still read by Settings, where the detected cycles are
  * shown as information about your payroll rather than as the app's idea of a month.
  *
- * The cycle label rule is start + 7 days. A cycle opened by salary on 30 Sep is
- * October's, and so is one opened by a late salary on 2 Oct - a week of slack in either
- * direction around the month end, which is the range real payroll actually moves in.
+ * For what a cycle is called, see [labelledMonth].
  */
 object Periods {
 
-    const val LABEL_OFFSET_DAYS = 7L
+    /** From this day of the month on, a cycle is mostly the next month's, and is named for it. */
+    private const val NAMED_FOR_NEXT_MONTH_FROM = 16
 
     private val LABEL: DateTimeFormatter =
         DateTimeFormatter.ofPattern("MMMM, yyyy", Locale.ENGLISH)
 
     fun labelFor(startMillis: Long): String =
-        CycleCalculator.toLocalDate(startMillis).plusDays(LABEL_OFFSET_DAYS).format(LABEL)
+        labelledMonth(CycleCalculator.toLocalDate(startMillis)).atDay(1).format(LABEL)
+
+    /**
+     * The month a cycle starting on [start] is called after: the one most of it falls in.
+     * Paid on 30 September is October, and paid on the 5th or the 10th is that same month.
+     */
+    fun labelledMonth(start: LocalDate): YearMonth =
+        YearMonth.from(start).plusMonths(if (start.dayOfMonth >= NAMED_FOR_NEXT_MONTH_FROM) 1 else 0)
 
     /**
      * Ascending periods, oldest first, the last one open.
@@ -146,16 +153,5 @@ object Periods {
      * month the boundary arithmetic happened to land in.
      */
     fun labelledMonthStart(cycleStartMillis: Long): Long =
-        CycleCalculator.startOfDayMillis(
-            CycleCalculator.toLocalDate(cycleStartMillis)
-                .plusDays(LABEL_OFFSET_DAYS)
-                .withDayOfMonth(1),
-        )
-
-    /** Index of the period holding [millis], or the last one if it is newer than all. */
-    fun indexContaining(periods: List<Period>, millis: Long): Int {
-        if (periods.isEmpty()) return 0
-        val found = periods.indexOfFirst { it.contains(millis) }
-        return if (found >= 0) found else periods.lastIndex
-    }
+        CycleCalculator.startOfDayMillis(labelledMonth(CycleCalculator.toLocalDate(cycleStartMillis)).atDay(1))
 }

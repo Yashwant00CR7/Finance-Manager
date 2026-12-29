@@ -40,14 +40,9 @@ data class BudgetProgress(
  */
 class BudgetEvaluator(private val dao: FinanceDao) {
 
-    /**
-     * The start of the cycle the app is in now.
-     *
-     * Aligns with the active salary cycle from cycleState (or seed) so the 80%/100% alerts,
-     * widget, and Budgets screen measure the exact same cycle window.
-     */
+    /** The start of the cycle the app is in now, by the same rule every screen uses. */
     suspend fun currentPeriodStart(now: Long = System.currentTimeMillis()): Long =
-        dao.cycleState()?.cycleStartMillis ?: CycleCalculator.seed(now).cycleStartMillis
+        CycleBackfill.currentStart(dao, now)
 
     suspend fun progress(periodStart: Long, periodEnd: Long): List<BudgetProgress> {
         val spending = dao.spendingBetween(periodStart, periodEnd)

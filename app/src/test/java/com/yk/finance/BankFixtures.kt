@@ -30,6 +30,7 @@ data class NegativeFixture(
     val why: String,
 )
 
+private const val CORPUS = "ml/data/real.jsonl"
 private const val PW = "pennywiseai-tracker parser-core test fixtures"
 private const val DUMP = "shivarya/expense-tracker-scraper data/sms-export.json"
 private const val TXNVAULT = "yassk29/TxnVault test/unit/sms_parsers_test.dart"
@@ -318,6 +319,38 @@ val BANK_FIXTURES: List<Fixture> = listOf(
         "ICICI Bank Acc XX921 debited Rs. 10,000.00 on 20-Jan-26 NFSCASH WDL. Avb Bal Rs. 3,943.84. " +
             "To dispute Call 18002662 or SMS BLOCK 921 to 9215676766 .",
         "ICICI", Direction.DEBIT, 1_000_000, "921", payee = "NFSCASH WDL", source = PW,
+    ),
+    Fixture(
+        "ICICI.standing_instruction_paid.v1", "VM-ICICIT-S",
+        "Dear Customer, we have successfully processed the payment of INR 1300.00 for Google Play, as per the " +
+            "Standing Instruction XVhmP8B8PB, on 30/10/2025 for your ICICI Bank Credit Card 8813. To manage your " +
+            "Standing Instructions, visit https://icici.co/wG9Azx/Awy3p4",
+        "ICICI", Direction.DEBIT, 130_000, "8813", payee = "Google Play", isCard = true, source = CORPUS,
+    ),
+    // No account in the message: the ingestor supplies it. See AutoPayTest.
+    Fixture(
+        "ICICI.autopay_debit.v1", "AX-ICICIT-S",
+        "Your account has been debited with Rs 649.00 towards Netflix Entertainment Ser for AutoPay " +
+            "MERCHANTMANDATE. RRN 421723106963. Avl Bal Rs 10,000.00-ICICI Bank",
+        "ICICI", Direction.DEBIT, 64_900, "", payee = "Netflix Entertainment Ser", source = PW,
+    ),
+    Fixture(
+        "UNION.short_debit.v1", "JX-UNIONB-S",
+        "Union Bank of India A/c*1197 Dr Rs166.00 on 15-11-26 21:26 by MB 2411824259 PVR CINEMAS, Bal Rs137.57 " +
+            "Not U?Call 45615753/SMS BLOCK 1234 to 2422420598",
+        "UNION", Direction.DEBIT, 16_600, "1197", payee = "PVR CINEMAS", source = CORPUS,
+    ),
+    Fixture(
+        "UNION.short_credit.v1", "JX-UNIONB-S",
+        "Union Bank of India A/c*4241 Cr Rs500.00 on 15-11-26 10:05 by MB 8781875471 SAMPLE SENDER, Bal Rs637.57 " +
+            "Not U?Call 7888908618",
+        "UNION", Direction.CREDIT, 50_000, "4241", payee = "SAMPLE SENDER", source = CORPUS,
+    ),
+    Fixture(
+        "SBI.nach_debit.v1", "JD-SBIINB-S",
+        "Dear Customer, Your A/C XXXXX470326 has a debit by NACH of Rs 44,734.00 on 05/12/25. " +
+            "Avl Bal Rs 1,29,984.59. Download YONO - SBI",
+        "SBI", Direction.DEBIT, 4_473_400, "470326", source = CORPUS,
     ),
     Fixture(
         "ICICI.account_credit.v1", "VM-ICICIB",

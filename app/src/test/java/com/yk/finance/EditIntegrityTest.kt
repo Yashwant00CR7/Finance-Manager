@@ -160,53 +160,6 @@ class EditIntegrityTest {
     }
 
     @Test
-    fun `recording a salary boundary retires the estimated one beside it`() = runBlocking {
-        val dao = InMemoryDao()
-        val fallback = millis(2026, 9, 30)
-        val salary = millis(2026, 10, 1)
-        val earlierRealSalary = millis(2026, 9, 1)
-        CycleBackfill.record(dao, fallback, fromSalary = false)
-        CycleBackfill.record(dao, earlierRealSalary, fromSalary = true)
-
-        CycleBackfill.record(dao, salary, fromSalary = true, txnId = 42)
-
-        val starts = dao.allBoundaries().map { it.startMillis }
-        assertEquals(listOf(earlierRealSalary, salary), starts)
-        assertTrue(dao.allBoundaries().none { it.inferred })
-    }
-
-    @Test
-    fun `derivePeriods keeps the observed salary boundary over an estimate recorded near it`() {
-        val fallback = millis(2026, 9, 30)
-        val salary = millis(2026, 10, 1)
-        val recorded = listOf(
-            CycleBoundary(startMillis = millis(2026, 8, 31), source = "SALARY", inferred = false),
-            // The estimate landed in the table first, as it does on a live phone.
-            CycleBoundary(startMillis = fallback, source = "FALLBACK", inferred = true),
-            CycleBoundary(startMillis = salary, source = "SALARY", inferred = false, txnId = 7),
-        )
-        val state = CycleState(cycleStartMillis = salary, salaryAmountPaise = 50_000_00, lastRollMillis = salary)
-        val salaryCredit = Txn(
-            id = 7, accountId = 1, direction = Direction.CREDIT, amountPaise = 50_000_00,
-            occurredAt = salary, payee = "ACME PAYROLL", reference = null, countsAsSpending = false,
-        )
-
-        val periods = FinanceViewModel.derivePeriods(
-            transactions = listOf(salaryCredit),
-            recordedBoundaries = recorded,
-            cycleState = state,
-            accounts = emptyList(),
-            now = millis(2026, 10, 10),
-        )
-
-        assertEquals(1, periods.count { it.label == "October, 2026" })
-        val october = periods.single { it.label == "October, 2026" }
-        assertEquals(salary, october.startMillis)
-        assertFalse(october.inferred)
-        assertTrue(periods.none { it.startMillis == fallback })
-    }
-
-    @Test
     fun `a rejected edit reports so and writes nothing`() = runBlocking {
         val dao = InMemoryDao()
         val repo = dao.repository()

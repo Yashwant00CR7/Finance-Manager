@@ -253,6 +253,8 @@ data class CycleState(
     val salaryPayee: String? = null,
     val salaryAmountPaise: Long? = null,
     val lastRollMillis: Long,
+    /** The day of the month you are paid, 1-31, or 0 for the last weekday. See CycleCalculator. */
+    @ColumnInfo(defaultValue = "0") val paydayDay: Int = 0,
 )
 
 /**
@@ -411,4 +413,30 @@ data class SeenMessage(
     val bodyKey: String,
     val sentAt: Long,
     val receivedAt: Long,
+)
+
+/**
+ * A standing permission for a merchant to take money by itself, as a bank message described it.
+ *
+ * Written when the bank says one was set up, and closed when it says one was cancelled. The
+ * payments taken under it are not listed here: they are ledger rows, and [com.yk.finance.domain.AutoPays]
+ * brings the two together when they are shown, so neither can drift from the other.
+ */
+@Entity(tableName = "auto_pays")
+data class AutoPay(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val merchant: String,
+    val bank: String,
+    val accountToken: String? = null,
+    /** The most one payment may be. Null when the bank did not say. */
+    val limitPaise: Long? = null,
+    val frequency: String? = null,
+    val reference: String? = null,
+    /** Null when the only message seen was the cancellation. */
+    val setUpAt: Long? = null,
+    /** Null while it is still active. */
+    val endedAt: Long? = null,
+    /** Read from general wording rather than a known sentence, so shown as unconfirmed. */
+    val isGuess: Boolean = false,
+    val rawMessage: String,
 )

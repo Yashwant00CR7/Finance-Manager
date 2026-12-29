@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">Finance</string>
     <string name="widget_name">Spending</string>
-    <string name="widget_description">This cycle\'s spending against your budget, or against what came in.</string>
+    <string name="widget_description">What you spent today, this salary cycle so far, and where it went.</string>
     <string name="widget_add_expense">Add an expense</string>
+    <string name="widget_spent_today">spent today</string>
 </resources>

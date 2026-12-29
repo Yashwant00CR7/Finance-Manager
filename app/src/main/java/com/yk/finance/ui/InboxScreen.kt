@@ -294,10 +294,16 @@ private fun ReviewCard(vm: FinanceViewModel, state: UiState, review: PendingRevi
     // well but has not yet earned the right to act on its own. The second is a question with
     // a suggested answer, and showing it as a blank form would waste the work and invite a
     // typo into a row the app could already have filled correctly.
-    val preview = remember(review.id, review.rawMessage) {
-        if (review.patternId == null) null
-        else (PREVIEW_PARSER.parse(review.sender, review.rawMessage, review.receivedAt)
-            as? ParseResult.Parsed)?.sms
+    // Parsed whatever the entry says about itself: one queued before an update may be readable
+    // after it, and an ICICI auto pay sent here before the app could read it is one tap now.
+    val preview = remember(review.id, review.rawMessage, state.accounts) {
+        (PREVIEW_PARSER.parse(review.sender, review.rawMessage, review.receivedAt)
+            as? ParseResult.Parsed)?.sms?.let { sms ->
+            // A message that names no account needs exactly one it could be about.
+            if (sms.accountToken.isNotBlank()) sms
+            else state.bankAccounts.singleOrNull { it.bank.equals(sms.bank, ignoreCase = true) }
+                ?.let { sms.copy(accountToken = it.accountToken) }
+        }
     }
     // A pattern can read a message and still get it wrong, and the confirm card used to
     // offer only "right" or "discard" - so a misread payment could only be thrown away.

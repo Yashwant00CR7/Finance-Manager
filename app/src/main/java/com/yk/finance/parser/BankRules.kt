@@ -114,7 +114,7 @@ object IciciRule : BankRule {
             payee = payee,
             reference = (REF.find(body) ?: TRANSFER_REF.find(body))?.groupValues?.get(1),
             availableBalancePaise = AVL_BAL.find(body)?.groupValues?.get(1)?.let(::parseAmountToPaise),
-            channel = detectChannel(body),
+            channel = detectChannel(body, direction),
             raw = body,
             timeWasInferred = occurred.timeWasInferred,
         )
@@ -174,7 +174,7 @@ object UnionRule : BankRule {
                 ?: BY_CHANNEL.find(body)?.groupValues?.get(1)?.trim()?.takeIf { direction == Direction.CREDIT },
             reference = REF.find(body)?.groupValues?.get(1),
             availableBalancePaise = AVL_BAL.find(body)?.groupValues?.get(1)?.let(::parseAmountToPaise),
-            channel = detectChannel(body),
+            channel = detectChannel(body, direction),
             raw = body,
         )
     }

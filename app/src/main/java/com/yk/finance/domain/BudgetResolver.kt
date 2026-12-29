@@ -21,13 +21,20 @@ object BudgetResolver {
         val isOverride: Boolean,
     )
 
+    /**
+     * Compared by the month a cycle is called, not by its first day. A start can move by a
+     * day or two when a salary lands early, and a limit set for January is still January's.
+     */
+    private fun Budget.isPinnedTo(labelled: Long): Boolean =
+        periodStart?.let(Periods::labelledMonthStart) == labelled
+
     fun effective(budgets: List<Budget>, periodStart: Long): List<Effective> {
         val labelled = Periods.labelledMonthStart(periodStart)
         return budgets
-            .filter { it.periodStart == null || it.periodStart == periodStart || it.periodStart == labelled }
+            .filter { it.periodStart == null || it.isPinnedTo(labelled) }
             .groupBy { it.categoryId }
             .mapNotNull { (_, rows) ->
-                val override = rows.firstOrNull { it.periodStart == periodStart || it.periodStart == labelled }
+                val override = rows.firstOrNull { it.isPinnedTo(labelled) }
                 when {
                     override != null -> Effective(override, isOverride = true)
                     else -> rows.firstOrNull { it.periodStart == null }
@@ -53,7 +60,7 @@ object BudgetResolver {
     ): Budget {
         val labelled = Periods.labelledMonthStart(periodStart)
         val existing = if (thisCycleOnly) {
-            budgets.firstOrNull { it.categoryId == categoryId && (it.periodStart == periodStart || it.periodStart == labelled) }
+            budgets.firstOrNull { it.categoryId == categoryId && it.isPinnedTo(labelled) }
         } else {
             budgets.firstOrNull { it.categoryId == categoryId && it.periodStart == null }
         }

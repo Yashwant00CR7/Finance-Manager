@@ -2,8 +2,8 @@ package com.yk.finance.domain
 
 import com.yk.finance.data.Account
 import com.yk.finance.data.AccountKind
+import com.yk.finance.data.AutoPay
 import com.yk.finance.data.ConfirmedPattern
-import com.yk.finance.data.CycleState
 import com.yk.finance.data.FinanceDao
 import com.yk.finance.data.PendingReview
 import com.yk.finance.data.Txn
@@ -14,6 +14,8 @@ import com.yk.finance.parser.ParsedSms
 import com.yk.finance.parser.PatternSpec
 import com.yk.finance.parser.Tier
 import com.yk.finance.parser.TransactionParser
+import com.yk.finance.parser.autoPayNoticeBank
+import com.yk.finance.parser.readAutoPayNotice
 import java.util.UUID
 
 /** What ingestion did, so the caller can decide whether to notify. */
@@ -41,6 +43,9 @@ sealed interface IngestOutcome {
      */
     data class AwaitingConfirmation(val patternId: String) : IngestOutcome
     data class Ignored(val reason: String) : IngestOutcome
+
+    /** An auto pay was set up or cancelled. Nothing was paid, so the ledger is untouched. */
+    data class AutoPayChanged(val autoPay: AutoPay) : IngestOutcome
 }
 
 /**
@@ -84,6 +89,13 @@ class SmsIngestor(
 ) {
 
     suspend fun ingest(sender: String, body: String, receivedAt: Long): IngestOutcome {
+        // First, because the parser discards these: they name an amount and no payment.
+        autoPayNoticeBank(sender, body)?.let { bank ->
+            readAutoPayNotice(body)?.let { notice ->
+                return IngestOutcome.AutoPayChanged(AutoPays.record(dao, notice, bank, body, receivedAt))
+            }
+        }
+
         // Learned templates are tried by the parser, first among the patterns for the sending
         // bank but behind its sender and not-yet-happened checks. A template that no longer
         // compiles is skipped rather than allowed to fail the message it was meant to read.
@@ -102,8 +114,37 @@ class SmsIngestor(
                 )
                 IngestOutcome.Queued
             }
-            is ParseResult.Parsed -> recordIfTrusted(result.sms, sender, body, receivedAt)
+            is ParseResult.Parsed -> {
+                val sms = withAccount(result.sms)
+                if (sms != null) {
+                    recordIfTrusted(sms, sender, body, receivedAt)
+                } else {
+                    dao.insertReview(
+                        PendingReview(
+                            sender = sender,
+                            rawMessage = body,
+                            receivedAt = receivedAt,
+                            reason = "${result.sms.bank} did not say which account this was",
+                        ),
+                    )
+                    IngestOutcome.Queued
+                }
+            }
         }
+    }
+
+    /**
+     * Fills in the account when the message names none.
+     *
+     * One account at that bank can only be that one. With none, or several, the answer is not
+     * the app's to give, and null leaves the message for you.
+     */
+    private suspend fun withAccount(sms: ParsedSms): ParsedSms? {
+        if (sms.accountToken.isNotBlank()) return sms
+        val only = dao.allAccounts()
+            .filter { it.kind == AccountKind.BANK && it.bank.equals(sms.bank, ignoreCase = true) }
+            .singleOrNull() ?: return null
+        return sms.copy(accountToken = only.accountToken, accountWasAssumed = true)
     }
 
     /**
@@ -156,7 +197,7 @@ class SmsIngestor(
      */
     suspend fun confirmAndIngest(review: PendingReview): IngestOutcome {
         val parsed = (parser.parse(review.sender, review.rawMessage, review.receivedAt)
-            as? ParseResult.Parsed)?.sms
+            as? ParseResult.Parsed)?.sms?.let { withAccount(it) }
             ?: return IngestOutcome.Ignored("no pattern reads this message any more")
 
         // A generic shape is never promoted to trusted, however often it is accepted: it
@@ -204,7 +245,7 @@ class SmsIngestor(
         var filed = 0
         for (review in dao.allReviews()) {
             val parsed = (parser.parse(review.sender, review.rawMessage, review.receivedAt, learned)
-                as? ParseResult.Parsed)?.sms ?: continue
+                as? ParseResult.Parsed)?.sms?.let { withAccount(it) } ?: continue
             val confirmed = parsed.tier == Tier.RESEARCHED && dao.isPatternConfirmed(parsed.patternId)
             if (!mayBookItself(parsed.tier, confirmed)) continue
             record(parsed, review.receivedAt)
@@ -267,7 +308,7 @@ class SmsIngestor(
                     )
                     insertTxn(sms, account, categoryId = null, countsAsSpending = false, groupId = groupId, source = TxnSource.TRANSFER_LEG)
                     applyBalance(account, sms)
-                    maybeRollCycle(sms, receivedAt)
+                    CycleBackfill.sync(dao, receivedAt)
                     return IngestOutcome.Transfer(groupId)
                 }
 
@@ -298,7 +339,7 @@ class SmsIngestor(
             )
             dao.adjustBalance(cash.id, sms.amountPaise)
             applyBalance(account, sms)
-            maybeRollCycle(sms, receivedAt)
+            CycleBackfill.sync(dao, receivedAt)
             return IngestOutcome.Transfer(groupId)
         }
 
@@ -315,7 +356,7 @@ class SmsIngestor(
             categoryWasInferred = choice?.inferred == true,
         )
         applyBalance(account, sms)
-        maybeRollCycle(sms, receivedAt)
+        CycleBackfill.sync(dao, receivedAt)
         return IngestOutcome.Recorded(
             txnId = txnId,
             accountId = account.id,
@@ -410,7 +451,10 @@ class SmsIngestor(
             // the copy read before this message, and written after the figure it put the old
             // balance straight back - so the first bank balance an account ever reported was
             // the one it lost.
-            if (!account.providesBalance) {
+            // Not for a message that names no account: its balance is good today, but it says
+            // nothing about whether this account's ordinary alerts carry one, and the flag is
+            // what stops the app asking you to check a balance it has only been adding up.
+            if (!account.providesBalance && !sms.accountWasAssumed) {
                 dao.updateAccount(account.copy(providesBalance = true))
             }
             dao.setBalance(account.id, authoritative)
@@ -456,25 +500,5 @@ class SmsIngestor(
         )
         val id = dao.insertAccount(cash)
         return cash.copy(id = id)
-    }
-
-    /**
-     * Cycle rolls on the real salary credit, with the computed last-working-day as a
-     * backstop so the app never stalls in a month where salary is missed or untagged.
-     */
-    private suspend fun maybeRollCycle(sms: ParsedSms, now: Long) {
-        val state: CycleState = dao.cycleState() ?: CycleCalculator.seed(now).also { dao.upsertCycle(it) }
-        // Each roll also writes its boundary: CycleState forgets the cycle it just
-        // left, and cycle_history is the only thing that remembers it happened.
-        when {
-            CycleCalculator.isSalaryCredit(sms, state, now) -> {
-                dao.upsertCycle(CycleCalculator.rolled(state, sms.occurredAt))
-                CycleBackfill.record(dao, sms.occurredAt, fromSalary = true)
-            }
-            CycleCalculator.shouldRollByDate(state, now) -> {
-                dao.upsertCycle(CycleCalculator.rolled(state, now))
-                CycleBackfill.record(dao, now, fromSalary = false)
-            }
-        }
     }
 }

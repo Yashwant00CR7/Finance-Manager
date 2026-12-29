@@ -2,6 +2,7 @@ package com.yk.finance.widget
 
 import com.yk.finance.domain.CycleCalculator
 import com.yk.finance.domain.Periods
+import com.yk.finance.domain.SafeToSpend
 import com.yk.finance.domain.groupIndianDigits
 import java.time.temporal.ChronoUnit
 
@@ -27,6 +28,8 @@ object WidgetState {
         NONE,
     }
 
+    data class TopCategory(val name: String, val amountPaise: Long)
+
     data class Snapshot(
         /** "September" - the month this salary cycle is labelled with. */
         val periodLabel: String,
@@ -35,6 +38,11 @@ object WidgetState {
         val ceiling: Ceiling,
         val daysToPayday: Int,
         val totalBalancePaise: Long = 0L,
+        /** Spent since midnight. */
+        val todayPaise: Long = 0L,
+        /** Where this cycle's money went, biggest first. */
+        val topCategories: List<TopCategory> = emptyList(),
+        val safe: SafeToSpend? = null,
     ) {
         val hasBar: Boolean get() = ceiling != Ceiling.NONE
 
@@ -70,6 +78,10 @@ object WidgetState {
         budgetPaise: Long?,
         incomePaise: Long,
         totalBalancePaise: Long = 0L,
+        todayPaise: Long = 0L,
+        topCategories: List<TopCategory> = emptyList(),
+        safe: SafeToSpend? = null,
+        paydayDay: Int = CycleCalculator.LAST_WEEKDAY,
     ): Snapshot {
         val ceilingPaise: Long
         val ceiling: Ceiling
@@ -93,23 +105,33 @@ object WidgetState {
             spentPaise = spentPaise,
             ceilingPaise = ceilingPaise,
             ceiling = ceiling,
-            daysToPayday = daysToPayday(nowMillis),
+            daysToPayday = daysToPayday(cycleStartMillis, nowMillis, paydayDay),
             totalBalancePaise = totalBalancePaise,
+            todayPaise = todayPaise,
+            topCategories = topCategories,
+            safe = safe,
         )
     }
 
     /**
-     * Days until the next expected salary, from the same last-working-day arithmetic
-     * the cycle itself rolls on. It is a prediction, not an observation - payroll moves
-     * for holidays - which is why the widget says "8 days" and never a date.
+     * Days until the payday that ends this cycle.
+     *
+     * Counted from the cycle rather than from today's date alone: once a salary has landed
+     * two days early the next payday is a month away, not in two days.
      */
-    fun daysToPayday(nowMillis: Long): Int {
-        val today = CycleCalculator.toLocalDate(nowMillis)
-        val thisMonth = CycleCalculator.lastWorkingDayOf(today)
-        val next =
-            if (today.isBefore(thisMonth)) thisMonth
-            else CycleCalculator.lastWorkingDayOf(today.plusMonths(1))
-        return ChronoUnit.DAYS.between(today, next).toInt().coerceAtLeast(0)
+    fun daysToPayday(
+        cycleStartMillis: Long,
+        nowMillis: Long,
+        paydayDay: Int = CycleCalculator.LAST_WEEKDAY,
+    ): Int = ChronoUnit.DAYS.between(
+        CycleCalculator.toLocalDate(nowMillis),
+        CycleCalculator.nextPayday(cycleStartMillis, paydayDay),
+    ).toInt().coerceAtLeast(0)
+
+    fun paydayText(days: Int): String = when (days) {
+        0 -> "payday today"
+        1 -> "payday tomorrow"
+        else -> "payday in $days days"
     }
 
     /**

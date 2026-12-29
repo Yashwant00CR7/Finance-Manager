@@ -481,6 +481,20 @@ interface FinanceDao {
     @Query("DELETE FROM cycle_history WHERE startMillis = :startMillis")
     suspend fun deleteBoundary(startMillis: Long)
 
+    // ----- v2.9: auto pays -----
+
+    @Query("SELECT * FROM auto_pays ORDER BY id")
+    suspend fun allAutoPays(): List<AutoPay>
+
+    @Query("SELECT * FROM auto_pays ORDER BY id")
+    fun observeAutoPays(): Flow<List<AutoPay>>
+
+    @Upsert
+    suspend fun upsertAutoPay(autoPay: AutoPay): Long
+
+    @Query("DELETE FROM auto_pays WHERE id IN (:ids)")
+    suspend fun deleteAutoPays(ids: List<Long>)
+
     // ----- v2.0: learned rules, visible at last -----
 
     @Query("SELECT * FROM category_rules ORDER BY payeeKey")

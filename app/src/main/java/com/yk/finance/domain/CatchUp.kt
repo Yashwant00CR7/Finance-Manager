@@ -113,6 +113,7 @@ data class CatchUpReport(
     val duplicates: Int = 0,
     val ignored: Int = 0,
     val failed: Int = 0,
+    val autoPays: Int = 0,
 ) {
     /** Messages that changed what the app shows: the ones worth telling anyone about. */
     val recovered: Int get() = recorded + transfers + needReview
@@ -169,6 +170,7 @@ class CatchUp(
                 is IngestOutcome.DroppedDuplicate -> report.copy(duplicates = report.duplicates + 1)
                 IngestOutcome.Queued, is IngestOutcome.AwaitingConfirmation ->
                     report.copy(needReview = report.needReview + 1)
+                is IngestOutcome.AutoPayChanged -> report.copy(autoPays = report.autoPays + 1)
                 is IngestOutcome.Ignored -> report.copy(ignored = report.ignored + 1)
             }
         }

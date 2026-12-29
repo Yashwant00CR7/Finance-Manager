@@ -66,9 +66,9 @@
             </intent-filter>
         </receiver>
 
-        <!-- The home screen widget. ACTION_DATE_CHANGED is here rather than in a
-             separate receiver because the only thing it does is ask this provider to
-             redraw, and it is the one figure that moves with no user action behind it. -->
+        <!-- The home screen widget. The clock being changed by hand moves its figures, so
+             those broadcasts redraw it. Midnight itself is an alarm the widget sets:
+             DATE_CHANGED only reaches a closed app before Android 8. -->
         <receiver
             android:name=".widget.SpendingWidget"
             android:exported="false"

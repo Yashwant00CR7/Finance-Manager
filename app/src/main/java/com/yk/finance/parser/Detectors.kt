@@ -11,17 +11,34 @@ private val ATM_HINTS = listOf(
 )
 
 /**
+ * Every name a bank gives a payment the merchant takes by itself.
+ *
+ * "InfoNACH*" and "InfoACH*" are ICICI's, printed with no space, which is why they are
+ * spelled out rather than left to a word boundary.
+ */
+private val AUTO_PAY_HINTS = Regex(
+    """auto[\s-]?pay|mandate|standing\s+instruction|\bN?ACH\b|\bECS\b|Info(?:N?ACH|ECS)\*""",
+    RegexOption.IGNORE_CASE,
+)
+
+/** Whether a message about money leaving describes an auto pay. */
+fun mentionsAutoPay(body: String): Boolean = AUTO_PAY_HINTS.containsMatchIn(body)
+
+/**
  * Channel is detected from keywords anywhere in the body, deliberately decoupled
  * from the sentence layout. We have no real ATM sample, so the ATM *layout* is a
  * guess - but "ATM" or "WDL" appearing in a withdrawal message is not. Getting the
  * channel right is what matters, because ATM debits become transfers, not spending.
  */
-fun detectChannel(body: String): Channel {
+fun detectChannel(body: String, direction: Direction? = null): Channel {
     // ATM first: a withdrawal message often also mentions the card.
     if (ATM_HINTS.any { it.containsMatchIn(body) }) return Channel.ATM
+    // Before UPI, because an auto pay carries a UPI reference too. Debits only: a dividend
+    // arrives as "ACH*VARUNBEVERAGES" and is nobody taking money from you.
+    if (direction == Direction.DEBIT && mentionsAutoPay(body)) return Channel.AUTOPAY
     return when {
         Regex("""(\bUPI\b|\bVPA\b|\bRRN\b)""", RegexOption.IGNORE_CASE).containsMatchIn(body) -> Channel.UPI
-        Regex("""(Mob\s*Bk|IMPS)""", RegexOption.IGNORE_CASE).containsMatchIn(body) -> Channel.MOBILE_BANKING
+        Regex("""(Mob\s*Bk|\bby\s+MB\b|IMPS)""", RegexOption.IGNORE_CASE).containsMatchIn(body) -> Channel.MOBILE_BANKING
         Regex("""(Net\s*Bk|\bINB\b|Internet Bank|NetBanking|\bNEFT\b|\bRTGS\b|FEDNET)""", RegexOption.IGNORE_CASE).containsMatchIn(body) -> Channel.NET_BANKING
         Regex("""(\bPOS\b|swipe|card ending|ending with|Credit Card|Debit Card|Card no)""", RegexOption.IGNORE_CASE).containsMatchIn(body) -> Channel.POS
         else -> Channel.UNKNOWN

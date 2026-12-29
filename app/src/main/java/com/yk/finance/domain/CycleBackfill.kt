@@ -1,26 +1,30 @@
 package com.yk.finance.domain
 
+import com.yk.finance.data.Account
 import com.yk.finance.data.CycleBoundary
 import com.yk.finance.data.CycleState
 import com.yk.finance.data.FinanceDao
+import com.yk.finance.data.Txn
+import com.yk.finance.parser.Direction
+import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 
 /**
- * Reconstructs the salary-cycle boundaries that were never written down.
+ * Where every salary cycle starts, past and present.
  *
- * Until v3 the app kept only the cycle you were in, so every earlier boundary has to be
- * recovered from the ledger itself. Credits matching the learned salary signature are
- * the real thing and are used verbatim; months where no such credit is found fall back
- * to CycleCalculator's last-working-day arithmetic and are flagged inferred, because
- * that rule cannot see a bank holiday and will be a day or two out when payroll moved.
+ * One rule for the whole app - [CycleCalculator.cycleStart] - applied month by month to the
+ * salary credits in the ledger. The Records header, the budgets, their alerts and the widget
+ * all ask here, so none of them can be in a different cycle from the others. They used to be:
+ * the stored cycle rolled only when a bank message happened to arrive, and started on the day
+ * it did, so a quiet payday opened the new cycle late or left it a month behind.
  *
- * Runs once - the moment the table has rows it stops, so a correction you make later is
- * never overwritten by a second launch.
+ * [CycleState] and the cycle_history table are kept in step by [sync]. The state is a cache;
+ * the table remembers early salaries that a later change of salary would stop recognising.
  */
 object CycleBackfill {
 
-    /** How far a real salary credit may sit from the arithmetic date and still be it. */
+    /** How far either side of payday a salary credit still belongs to it. */
     const val MATCH_WINDOW_DAYS = 10L
 
     data class SalaryCandidate(
@@ -38,155 +42,119 @@ object CycleBackfill {
         val txnId: Long? = null,
     )
 
-    suspend fun run(dao: FinanceDao, now: Long) {
-        val credits = dao.allCredits()
-        val accounts = dao.allAccounts().associateBy { it.id }
-        val candidates = credits.map { txn ->
+    fun candidates(transactions: List<Txn>, accounts: List<Account>): List<SalaryCandidate> {
+        val banks = accounts.associate { it.id to it.bank }
+        return transactions.filter { it.direction == Direction.CREDIT }.map { txn ->
             SalaryCandidate(
                 txnId = txn.id,
                 occurredAt = txn.occurredAt,
                 amountPaise = txn.amountPaise,
                 payee = txn.payee,
-                bank = accounts[txn.accountId]?.bank,
-            )
-        }
-
-        val earliest = dao.allTransactions().minOfOrNull { it.occurredAt }
-        derive(candidates, dao.cycleState(), earliest, now).forEach {
-            dao.insertBoundary(
-                CycleBoundary(
-                    startMillis = it.startMillis,
-                    source = it.source,
-                    inferred = it.inferred,
-                    txnId = it.txnId,
-                ),
+                bank = banks[txn.accountId],
             )
         }
     }
 
-    /**
-     * Writes the boundary a live roll just crossed. Idempotent: the table ignores repeats.
-     *
-     * A salary boundary also retires any *estimated* boundary sitting within the match
-     * window of it. The arithmetic put one at the last working day; the credit then landed
-     * a few days off it, and both were kept - two cycles a few days apart, both labelled
-     * the same month, the first of them nearly empty. The estimate was describing this
-     * same payday, worse, so it goes. A real salary boundary is never removed here.
-     */
-    suspend fun record(dao: FinanceDao, startMillis: Long, fromSalary: Boolean, txnId: Long? = null) {
-        val start = CycleCalculator.startOfDayMillis(CycleCalculator.toLocalDate(startMillis))
-        if (fromSalary) {
-            dao.allBoundaries()
-                .filter { it.inferred && it.startMillis != start && near(it.startMillis, start) }
-                .forEach { dao.deleteBoundary(it.startMillis) }
-        }
-        dao.insertBoundary(
-            CycleBoundary(
-                startMillis = start,
-                source = if (fromSalary) "SALARY" else "FALLBACK",
-                inferred = !fromSalary,
-                txnId = txnId,
-            ),
+    private suspend fun boundaries(dao: FinanceDao, now: Long): List<Boundary> {
+        val transactions = dao.allTransactions()
+        return derive(
+            credits = candidates(transactions, dao.allAccounts()),
+            state = dao.cycleState(),
+            earliestTxnMillis = transactions.minOfOrNull { it.occurredAt },
+            now = now,
+            recorded = dao.allBoundaries(),
         )
     }
 
+    /** The start of the cycle [now] falls in. */
+    suspend fun currentStart(dao: FinanceDao, now: Long): Long =
+        boundaries(dao, now).last().startMillis
+
     /**
-     * The pure half: given the credits and what the app has learned about salary,
-     * which boundaries exist.
+     * Brings the stored cycle and its history up to date. Safe to run any number of times.
      *
-     * One boundary per month from the month before the ledger starts up to now, so
-     * every transaction lands inside some period. The current cycle start always wins
-     * over whatever the arithmetic proposed near it - it is the one boundary the app
-     * observed directly rather than reconstructed.
+     * [now] is when the message being handled arrived, which during a catch-up can be days
+     * ago; the stored cycle is never moved back for that. [mayGoBack] is for the one caller
+     * that has just changed what counts as salary or when payday is.
+     */
+    suspend fun sync(dao: FinanceDao, now: Long, mayGoBack: Boolean = false) {
+        val state = dao.cycleState() ?: CycleCalculator.seed(now).also { dao.upsertCycle(it) }
+        val at = if (mayGoBack) now else maxOf(now, state.cycleStartMillis)
+        val found = boundaries(dao, at)
+
+        val known = dao.allBoundaries().associateBy { it.startMillis }
+        found.forEach { b ->
+            val row = known[b.startMillis]
+            if (row != null && (!row.inferred || b.inferred)) return@forEach
+            // The salary behind an estimated start has now been seen.
+            if (row != null) dao.deleteBoundary(row.startMillis)
+            dao.insertBoundary(
+                CycleBoundary(startMillis = b.startMillis, source = b.source, inferred = b.inferred, txnId = b.txnId),
+            )
+        }
+
+        val start = found.last().startMillis
+        if (start != state.cycleStartMillis) {
+            dao.upsertCycle(state.copy(cycleStartMillis = start, lastRollMillis = start))
+        }
+    }
+
+    /**
+     * The pure half: one boundary per month, from the month before the ledger starts up to
+     * now, so every transaction lands inside some period. Never empty.
+     *
+     * A boundary is inferred when no salary credit was seen near it. [recorded] starts count
+     * as salary days only where they were read from a real credit, and only by the same rule
+     * as any other: one written late by an earlier version is ignored.
      */
     fun derive(
         credits: List<SalaryCandidate>,
         state: CycleState?,
         earliestTxnMillis: Long?,
         now: Long,
+        recorded: List<CycleBoundary> = emptyList(),
     ): List<Boundary> {
-        val salaries = detectSalaries(credits, state)
-        val today = CycleCalculator.toLocalDate(now)
-        val firstDate = CycleCalculator.toLocalDate(
-            earliestTxnMillis ?: state?.cycleStartMillis ?: now,
-        )
+        val learned = state?.salaryAmountPaise
+        val salaries = if (learned == null) emptyList() else credits
+            .filter { it.occurredAt <= now && matches(it, state, learned) }
+            .sortedBy { it.occurredAt }
+        val seen = recorded.filter { !it.inferred && it.startMillis <= now }
+            .map { CycleCalculator.toLocalDate(it.startMillis) }
+        val salaryDays = salaries.map { CycleCalculator.toLocalDate(it.occurredAt) } + seen
+
+        val thisMonth = YearMonth.from(CycleCalculator.toLocalDate(now))
+        val first = YearMonth.from(CycleCalculator.toLocalDate(minOf(earliestTxnMillis ?: now, now)))
 
         val found = mutableListOf<Boundary>()
-        var month = firstDate.withDayOfMonth(1).minusMonths(1)
-        while (!month.isAfter(today.withDayOfMonth(1))) {
-            val fallback = CycleCalculator.lastWorkingDayOf(month.year, month.monthValue)
-            val matched = salaries.firstOrNull {
-                abs(ChronoUnit.DAYS.between(fallback, CycleCalculator.toLocalDate(it.occurredAt))) <=
-                    MATCH_WINDOW_DAYS
-            }
-            val boundary = if (matched != null) {
-                Boundary(
-                    startMillis = CycleCalculator.startOfDayMillis(
-                        CycleCalculator.toLocalDate(matched.occurredAt),
-                    ),
-                    source = "SALARY",
-                    inferred = false,
-                    txnId = matched.txnId,
-                )
-            } else {
-                Boundary(
-                    startMillis = CycleCalculator.startOfDayMillis(fallback),
-                    source = "FALLBACK",
-                    inferred = true,
+        var month = first.minusMonths(1)
+        while (month <= thisMonth) {
+            val start = CycleCalculator.cycleStart(month, salaryDays, state?.paydayDay ?: CycleCalculator.LAST_WEEKDAY)
+            val startMillis = CycleCalculator.startOfDayMillis(start)
+            if (startMillis <= now) {
+                val salary = salaries.firstOrNull { CycleCalculator.toLocalDate(it.occurredAt) == start }
+                    ?: salaries.firstOrNull { near(it.occurredAt, startMillis) }
+                val paid = salary != null || start in seen
+                found += Boundary(
+                    startMillis = startMillis,
+                    source = if (paid) "SALARY" else "FALLBACK",
+                    inferred = !paid,
+                    txnId = salary?.txnId,
                 )
             }
-            if (boundary.startMillis <= now) found += boundary
             month = month.plusMonths(1)
         }
-
-        state?.cycleStartMillis?.let { current ->
-            val authoritative = Boundary(
-                startMillis = current,
-                source = if (state.salaryAmountPaise != null) "SALARY" else "FALLBACK",
-                inferred = state.salaryAmountPaise == null,
-            )
-            // Anything the arithmetic put near the live boundary is the same event
-            // described worse, so it is replaced rather than kept alongside.
-            found.removeAll { near(it.startMillis, current) }
-            found += authoritative
-        }
-
-        return found.distinctBy { it.startMillis }.sortedBy { it.startMillis }
+        return found
     }
 
-    /** Whether two boundaries are close enough to be the same payday described twice. */
-    fun near(a: Long, b: Long): Boolean = abs(
+    private fun near(a: Long, b: Long): Boolean = abs(
         ChronoUnit.DAYS.between(CycleCalculator.toLocalDate(a), CycleCalculator.toLocalDate(b)),
     ) <= MATCH_WINDOW_DAYS
 
     /**
-     * Credits that look like salary, at most one per 20 days.
-     *
-     * Mirrors CycleCalculator.isSalaryCredit deliberately: a boundary recovered by a
-     * looser rule than the one that rolls the live cycle would put history and the
-     * present on different footings.
+     * Whether a credit looks like the salary you tagged: same bank, a recognisable payer and
+     * an amount within tolerance. All three, so that a refund or money from family landing
+     * just before payday does not open the cycle early.
      */
-    private fun detectSalaries(
-        credits: List<SalaryCandidate>,
-        state: CycleState?,
-    ): List<SalaryCandidate> {
-        val learned = state?.salaryAmountPaise ?: return emptyList()
-        val accepted = mutableListOf<SalaryCandidate>()
-        credits.sortedBy { it.occurredAt }.forEach { candidate ->
-            if (!matches(candidate, state, learned)) return@forEach
-            val last = accepted.lastOrNull()
-            if (last != null) {
-                val gap = ChronoUnit.DAYS.between(
-                    CycleCalculator.toLocalDate(last.occurredAt),
-                    CycleCalculator.toLocalDate(candidate.occurredAt),
-                )
-                if (gap < MIN_DAYS_BETWEEN_ROLLS) return@forEach
-            }
-            accepted += candidate
-        }
-        return accepted
-    }
-
     private fun matches(candidate: SalaryCandidate, state: CycleState, learned: Long): Boolean {
         if (state.salaryBank != null && !state.salaryBank.equals(candidate.bank, ignoreCase = true)) {
             return false

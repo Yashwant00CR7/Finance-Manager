@@ -22,7 +22,6 @@ import com.yk.finance.domain.CategoryModel
 import com.yk.finance.domain.CategorySync
 import com.yk.finance.domain.GuessOutcomes
 import com.yk.finance.domain.CycleBackfill
-import com.yk.finance.domain.CycleCalculator
 import com.yk.finance.domain.ImportService
 import com.yk.finance.domain.LookSync
 import com.yk.finance.domain.Repository
@@ -154,12 +153,8 @@ class FinanceApplication : Application() {
         // with. Idempotent, so it sits here rather than behind a version flag.
         BudgetMigration.run(dao)
         val now = System.currentTimeMillis()
-        if (dao.cycleState() == null) {
-            dao.upsertCycle(CycleCalculator.seed(now))
-        }
-        // Recovers the cycle boundaries v2 never recorded, so the period arrows have
-        // something to walk back through. Stops itself once the table has rows.
-        CycleBackfill.run(dao, now)
+        // Payday can pass with no bank message to notice it, so the cycle is checked here too.
+        CycleBackfill.sync(dao, now)
 
         // The model is a projection over the ledger, so this is the whole of loading
         // it. Nothing is persisted and nothing can be stale: a restore from backup is

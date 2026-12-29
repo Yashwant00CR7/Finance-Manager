@@ -2,6 +2,7 @@ package com.yk.finance
 
 import com.yk.finance.data.Account
 import com.yk.finance.data.AccountKind
+import com.yk.finance.data.Category
 import com.yk.finance.data.Txn
 import com.yk.finance.domain.CycleCalculator
 import com.yk.finance.domain.Ledger
@@ -60,5 +61,22 @@ class WidgetFiguresTest {
         account(2_500_00, token = "742")
 
         assertEquals(12_500_00, WidgetFigures.read(dao, now).totalBalancePaise)
+    }
+
+    @Test
+    fun `today is only today, and the top categories are the cycle's biggest`() = runTest {
+        dao.cycle = CycleCalculator.seed(now)
+        val acct = account(50_000_00)
+        val food = dao.insertCategoryReturningId(Category(name = "Food"))
+        val travel = dao.insertCategoryReturningId(Category(name = "Travel"))
+        suspend fun file(paise: Long, at: Long, category: Long) =
+            dao.insertTxn(dao.txnById(spend(acct, paise, at))!!.copy(categoryId = category))
+        file(300_00, now, food)
+        file(900_00, now - day, travel)
+
+        val widget = WidgetFigures.read(dao, now)
+
+        assertEquals(300_00, widget.todayPaise)
+        assertEquals(listOf("Travel", "Food"), widget.topCategories.map { it.name })
     }
 }

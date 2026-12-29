@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Warning
@@ -38,9 +39,13 @@ import androidx.compose.ui.unit.dp
 import com.yk.finance.data.Txn
 import com.yk.finance.data.TxnSource
 import com.yk.finance.domain.Ledger
+import com.yk.finance.domain.SafeToSpend
 import com.yk.finance.domain.formatRupees
 import com.yk.finance.parser.Direction
 import com.yk.finance.ui.theme.LocalMoneyColors
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.abs
 
 /**
  * The ledger, grouped by day.
@@ -60,6 +65,8 @@ fun RecordsScreen(
     val all by vm.periodTransactions.collectAsState()
     val inbox by vm.inboxCount.collectAsState()
     val filter by vm.filter.collectAsState()
+    val period by vm.period.collectAsState()
+    val safe by vm.safeToSpend.collectAsState()
 
     val grouped = remember(rows) {
         rows.sortedByDescending { it.occurredAt }
@@ -73,6 +80,10 @@ fun RecordsScreen(
             item { InboxBanner(inbox, onOpenInbox) }
         }
 
+        if (period?.isOpen == true && !filter.isActive) {
+            safe?.let { item { SafeToSpendCard(it) } }
+        }
+
         if (filter.isActive) {
             item { FilterChipRow(shown = rows.size, total = all.size) }
         }
@@ -81,7 +92,7 @@ fun RecordsScreen(
             item {
                 Text(
                     if (all.isEmpty()) {
-                        "Nothing in this month. Transactions appear the moment a bank message arrives."
+                        "Nothing in this cycle. Transactions appear the moment a bank message arrives."
                     } else {
                         "No records match this filter."
                     },
@@ -94,11 +105,22 @@ fun RecordsScreen(
         grouped.forEach { (day, dayRows) ->
             item {
                 Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp)) {
-                    Text(
-                        day.format(DAY_HEADER),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            day.format(DAY_HEADER),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        // The rows on screen, so under a filter it is that filter's day.
+                        val spent = Ledger.totals(dayRows).expensePaise
+                        if (spent > 0) {
+                            Text(
+                                "Spent ${formatRupees(spent)}",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = LocalMoneyColors.current.expense,
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(6.dp))
                     HorizontalDivider()
                 }
@@ -111,6 +133,61 @@ fun RecordsScreen(
         item { Spacer(Modifier.height(96.dp)) }
     }
 }
+
+/** The number to check before a weekend, and what it already leaves out. */
+@Composable
+private fun SafeToSpendCard(safe: SafeToSpend) {
+    val money = LocalMoneyColors.current
+    val over = safe.amountPaise < 0
+    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(Modifier.padding(16.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(
+                    if (over) "Over the plan" else safe.label.replaceFirstChar { it.uppercase() },
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    formatRupees(abs(safe.amountPaise)),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (over) money.expense else money.income,
+                )
+            }
+            Text(
+                buildString {
+                    append(formatRupees(safe.moneyLeftPaise.coerceAtLeast(0))).append(" left until payday on ")
+                    append(safe.payday.format(PAYDAY))
+                    if (safe.autoPaysDuePaise > 0) {
+                        append(", after ").append(formatRupees(safe.autoPaysDuePaise)).append(" of auto pays still to come")
+                    }
+                    append('.')
+                    if (safe.ordinaryDayPaise > 0) {
+                        append(" ").append(formatRupees(safe.ordinaryDayPaise)).append(" is kept for each other day.")
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = money.muted,
+            )
+            safe.savings?.let { s ->
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    when {
+                        s.onTrack -> "Savings: ${formatRupees(s.keptPaise)} kept in ${s.accountName} this cycle."
+                        s.toMovePaise > 0 ->
+                            "Savings: ${formatRupees(s.toMovePaise)} still to move to ${s.accountName}. Already left out above."
+                        else ->
+                            "Savings: ${formatRupees(s.dippedPaise)} taken out of ${s.accountName}, " +
+                                "${formatRupees(s.keptPaise)} of ${formatRupees(s.goalPaise)} kept."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (s.onTrack) money.income else money.muted,
+                )
+            }
+        }
+    }
+}
+
+private val PAYDAY = DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ENGLISH)
 
 @Composable
 private fun InboxBanner(count: Int, onOpen: () -> Unit) {
@@ -170,6 +247,9 @@ private fun RecordRow(
     val category = state.categoryById(txn.categoryId)
     val isTransfer = txn.transferGroupId != null || txn.source == TxnSource.TRANSFER_LEG
     val uncategorised = category == null && Ledger.isExpense(txn)
+    // Any payment can be moved to the right category from here, and the app remembers it for
+    // that payee. A part of a split bill is left to its own sheet, where the parts must add up.
+    val canRefile = Ledger.isExpense(txn) && txn.splitGroupId == null
 
     Row(
         Modifier
@@ -190,7 +270,10 @@ private fun RecordRow(
         Spacer(Modifier.width(14.dp))
 
         Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                if (canRefile) Modifier.clickable { menuOpen = true } else Modifier,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
                     when {
                         isTransfer -> "Self Transfer"
@@ -203,6 +286,44 @@ private fun RecordRow(
                 // differently from one you chose, for the same reason a cycle boundary
                 // says "start estimated" - a guess presented as a fact is the one way
                 // a ledger stops being believed.
+                if (canRefile) {
+                    Icon(Icons.Default.ArrowDropDown, "Change category", tint = money.muted)
+                    Box {
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            // The model's best few float to the top; everything below keeps
+                            // the order it always had, because a list that reshuffles
+                            // completely is harder to use than one that never moves.
+                            val suggested = remember(menuOpen, txn.id) {
+                                if (menuOpen) vm.suggestedCategoryIds(txn) else emptyList()
+                            }
+                            val ranked = remember(suggested, state.expenseCategories) {
+                                val order = suggested.withIndex().associate { (at, id) -> id to at }
+                                state.expenseCategories.sortedBy { order[it.id] ?: Int.MAX_VALUE }
+                            }
+                            ranked.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.name) },
+                                    leadingIcon = {
+                                        IconBubble(option.iconKey, option.colourHex, size = 24.dp)
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        // Picking a category that means somebody else's
+                                        // money is already half of "how much of it was
+                                        // theirs", so the sheet opens rather than filing
+                                        // the whole amount under it. Every other category
+                                        // stays the single tap it has always been.
+                                        if (state.splitsOnPick(option.id)) {
+                                            splitWith = option.id
+                                        } else {
+                                            vm.categorise(txn, option.id)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
                 if (txn.categoryWasInferred) {
                     Spacer(Modifier.width(6.dp))
                     Text(
@@ -227,54 +348,19 @@ private fun RecordRow(
             // the same treatment - accepting one has to be cheaper than ignoring it,
             // or the review queue is where guesses go to be forgotten.
             if (uncategorised || txn.categoryWasInferred) {
-                Box {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (txn.categoryWasInferred) {
-                            // Deliberately does not mint a payee rule: the model earned
-                            // this row, and a glance should not become a commitment.
-                            AssistChip(
-                                onClick = { vm.confirmGuess(txn) },
-                                label = { Text("Keep") },
-                            )
-                        }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (txn.categoryWasInferred) {
+                        // Deliberately does not mint a payee rule: the model earned
+                        // this row, and a glance should not become a commitment.
                         AssistChip(
-                            onClick = { menuOpen = true },
-                            label = { Text(if (txn.categoryWasInferred) "Change" else "Set category") },
+                            onClick = { vm.confirmGuess(txn) },
+                            label = { Text("Keep") },
                         )
                     }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        // The model's best few float to the top; everything below keeps
-                        // the order it always had, because a list that reshuffles
-                        // completely is harder to use than one that never moves.
-                        val suggested = remember(menuOpen, txn.id) {
-                            if (menuOpen) vm.suggestedCategoryIds(txn) else emptyList()
-                        }
-                        val ranked = remember(suggested, state.expenseCategories) {
-                            val order = suggested.withIndex().associate { (at, id) -> id to at }
-                            state.expenseCategories.sortedBy { order[it.id] ?: Int.MAX_VALUE }
-                        }
-                        ranked.forEach { option ->
-                            DropdownMenuItem(
-                                text = { Text(option.name) },
-                                leadingIcon = {
-                                    IconBubble(option.iconKey, option.colourHex, size = 24.dp)
-                                },
-                                onClick = {
-                                    menuOpen = false
-                                    // Picking a category that means somebody else's
-                                    // money is already half of "how much of it was
-                                    // theirs", so the sheet opens rather than filing
-                                    // the whole amount under it. Every other category
-                                    // stays the single tap it has always been.
-                                    if (state.splitsOnPick(option.id)) {
-                                        splitWith = option.id
-                                    } else {
-                                        vm.categorise(txn, option.id)
-                                    }
-                                },
-                            )
-                        }
-                    }
+                    AssistChip(
+                        onClick = { menuOpen = true },
+                        label = { Text(if (txn.categoryWasInferred) "Change" else "Set category") },
+                    )
                 }
             }
         }

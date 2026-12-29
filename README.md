@@ -261,28 +261,28 @@ only.
 ## The home screen widget
 
 ```
-┌────────────────────────────────────────┐
-│  September                             │
-│  ₹18,240 of ₹42,000 in          ┌───┐  │
-│  █████████░░░░░░░░░░░░  43%     │ + │  │
-│  ₹23,760 left · 8 days          └───┘  │
-└────────────────────────────────────────┘
+┌──────────────────────────────────────────┐
+│ January · payday in 11 days  Bal ₹13,406 │
+│ ₹430           ₹2,400             ┌───┐  │
+│ spent today    safe this weekend  │ + │  │
+│ █████████░░░░░░░  ₹18,240 of ₹42,000 └───┘ │
+│ Food ₹6,200 · Travel ₹2,100 · Bills ₹900 │
+└──────────────────────────────────────────┘
 ```
 
-One 4×2 widget, plain `RemoteViews`, no new dependency. It counts the **salary cycle**
-— payday to payday — which is the one place in the app that does not count calendar
-months. That is deliberate and it has a cost: the Budgets screen's September and the
-widget's September cover different days and will not match. The widget answers "how
-much of this pay packet is left", which is a different question from "what did
-September cost".
+One 4×2 widget, plain `RemoteViews`, no new dependency. It counts from payday to payday,
+the same cycle every screen, budget and alert uses (`CycleBackfill`). Payday is a setting:
+the last weekday of the month, or a fixed date.
+
+**Safe to spend** (`SafeToSpend`) is the money left until payday, less the monthly saving and
+the auto pays still to come. Ordinary days keep what they usually cost, and the rest is shared
+between the days you spend the most: weekends unless you choose others in Settings.
 
 The bar needs a ceiling, and takes the first of these that exists:
 
-1. The overall budget for the month the cycle is labelled with
-2. **Income received this cycle** — reads "of ₹42,000 **in**". Because a cycle opens
-   on salary day, this is your salary from hour one
-3. Neither — no bar, and it says "waiting for salary" rather than drawing an empty
-   trough, which would read as "you have spent nothing"
+1. The overall budget for the month the cycle is called after
+2. **Income received this cycle**, which reads "of ₹42,000 income"
+3. Neither: no bar, only what has been spent this cycle
 
 Tapping it opens Budgets; the `+` opens a new expense. It never polls: every figure it
 shows is moved by an SMS arriving, by something you did in the app, or by the date

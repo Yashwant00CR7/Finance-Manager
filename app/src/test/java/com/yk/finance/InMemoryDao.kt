@@ -4,8 +4,10 @@ import androidx.room.DatabaseConfiguration
 import androidx.room.InvalidationTracker
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import com.yk.finance.data.Account
+import com.yk.finance.data.AccountKind
 import com.yk.finance.data.AccountAlias
 import com.yk.finance.data.AppDatabase
+import com.yk.finance.data.AutoPay
 import com.yk.finance.data.Budget
 import com.yk.finance.data.BudgetAlert
 import com.yk.finance.data.Category
@@ -50,6 +52,7 @@ class InMemoryDao : FinanceDao {
     val categories = linkedMapOf<Long, Category>()
     val confirmed = linkedMapOf<String, ConfirmedPattern>()
     val boundaries = mutableListOf<CycleBoundary>()
+    val autoPays = linkedMapOf<Long, AutoPay>()
     var cycle: CycleState? = null
 
     private var nextId = 1L
@@ -244,6 +247,15 @@ class InMemoryDao : FinanceDao {
         return row.id
     }
     override suspend fun deleteBoundary(startMillis: Long) { boundaries.removeIf { it.startMillis == startMillis } }
+    override suspend fun allAutoPays() = autoPays.values.sortedBy { it.id }
+    override fun observeAutoPays(): Flow<List<AutoPay>> = emptyFlow()
+    override suspend fun upsertAutoPay(autoPay: AutoPay): Long {
+        val row = if (autoPay.id == 0L) autoPay.copy(id = id()) else autoPay
+        autoPays[row.id] = row
+        // As Room does it: the new id for an insert, -1 for an update.
+        return if (autoPay.id == 0L) row.id else -1
+    }
+    override suspend fun deleteAutoPays(ids: List<Long>) { ids.forEach { autoPays.remove(it) } }
     override fun observeRules(): Flow<List<CategoryRule>> = emptyFlow()
     override suspend fun deleteRule(id: Long) { rules.values.removeIf { it.id == id } }
     override suspend fun categoryById(id: Long) = categories[id]
@@ -273,3 +285,15 @@ class InMemoryDao : FinanceDao {
         override fun clearAllTables() = Unit
     }
 }
+
+suspend fun InMemoryDao.bank(
+    name: String,
+    bank: String,
+    token: String = "742",
+    balance: Long = 10_000_00,
+    kind: AccountKind = AccountKind.BANK,
+): Account = accountById(
+    insertAccount(
+        Account(displayName = name, bank = bank, accountToken = token, kind = kind, currentBalancePaise = balance),
+    ),
+)!!

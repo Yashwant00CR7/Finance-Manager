@@ -681,8 +681,7 @@ class Repository(
     /** True when a non-self-healing account has not been confirmed this cycle. */
     suspend fun needsReconcilePrompt(account: Account): Boolean {
         if (account.providesBalance || account.kind == AccountKind.CASH) return false
-        val cycle = dao.cycleState() ?: return false
-        return (account.lastReconciledAt ?: 0L) < cycle.cycleStartMillis
+        return (account.lastReconciledAt ?: 0L) < CycleBackfill.currentStart(dao, System.currentTimeMillis())
     }
 
     // ----- salary tagging -----
@@ -690,22 +689,31 @@ class Repository(
     /** Teaches the cycle anchor from a credit you identify as salary. */
     suspend fun markAsSalary(txn: Txn) {
         val account = dao.accountById(txn.accountId) ?: return
-        val state = dao.cycleState() ?: CycleCalculator.seed(txn.occurredAt)
-        // The boundary is written as well as the state: without it the period strip
-        // would forget this cycle ever started the moment the next one rolls.
-        CycleBackfill.record(dao, txn.occurredAt, fromSalary = true, txnId = txn.id)
+        val now = System.currentTimeMillis()
+        val state = dao.cycleState() ?: CycleCalculator.seed(now)
         dao.upsertCycle(
             state.copy(
                 salaryBank = account.bank,
                 salaryPayee = txn.payee,
                 salaryAmountPaise = txn.amountPaise,
-                cycleStartMillis = CycleCalculator.startOfDayMillis(
-                    CycleCalculator.toLocalDate(txn.occurredAt),
-                ),
-                lastRollMillis = txn.occurredAt,
             ),
         )
+        // Tagging an old salary teaches the app what salary looks like. It does not move you
+        // back into that old cycle, which is what this used to do.
+        CycleBackfill.sync(dao, now, mayGoBack = true)
     }
+
+    /** Every cycle is worked out again from the new payday; nothing in the ledger changes. */
+    suspend fun setPaydayDay(day: Int) {
+        val now = System.currentTimeMillis()
+        dao.upsertCycle((dao.cycleState() ?: CycleCalculator.seed(now, day)).copy(paydayDay = day))
+        CycleBackfill.sync(dao, now, mayGoBack = true)
+    }
+
+    /** Drops what the app wrote down about an auto pay. Its payments stay in the ledger. */
+    suspend fun forgetAutoPay(merchant: String) = dao.deleteAutoPays(
+        dao.allAutoPays().filter { AutoPays.sameMerchant(it.merchant, merchant) }.map { it.id },
+    )
 
     // ----- budgets & review tray -----
 
@@ -1079,6 +1087,7 @@ class Repository(
     // ----- v2.0: periods -----
 
     val boundaries = dao.observeBoundaries()
+    val autoPays = dao.observeAutoPays()
 
     val allTransactions = dao.observeAllTransactions()
 }

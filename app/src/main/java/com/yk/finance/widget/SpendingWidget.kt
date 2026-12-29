@@ -1,5 +1,6 @@
 package com.yk.finance.widget
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -11,6 +12,7 @@ import android.widget.RemoteViews
 import com.yk.finance.FinanceApplication
 import com.yk.finance.MainActivity
 import com.yk.finance.R
+import com.yk.finance.domain.CycleCalculator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -62,7 +64,7 @@ object WidgetRefresh {
 }
 
 /**
- * The home screen widget: what this salary cycle has cost, against a ceiling.
+ * The home screen widget: today's spending, this salary cycle's, and where it went.
  *
  * Reads the ledger directly rather than caching a figure anywhere. The database is the
  * only thing that knows, and a widget with its own copy of the truth is a widget that
@@ -90,8 +92,45 @@ class SpendingWidget : AppWidgetProvider() {
             Intent.ACTION_DATE_CHANGED,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,
+            ACTION_NEW_DAY,
             -> WidgetRefresh.request(context)
         }
+    }
+
+    /**
+     * Redraws just after midnight, when "today" becomes a different day.
+     *
+     * Android stopped sending the date-changed broadcast to closed apps in version 8, so
+     * without this the widget would show yesterday's spending as today's until the next bank
+     * message. The alarm does not wake the phone: it runs when the phone next wakes anyway,
+     * which is before anyone can look at the widget.
+     */
+    private fun scheduleNewDay(context: Context) {
+        val alarms = context.getSystemService(AlarmManager::class.java) ?: return
+        val tomorrow = CycleCalculator.toLocalDate(System.currentTimeMillis()).plusDays(1)
+        alarms.set(
+            AlarmManager.RTC,
+            CycleCalculator.startOfDayMillis(tomorrow) + 1_000,
+            PendingIntent.getBroadcast(
+                context,
+                0,
+                Intent(context, SpendingWidget::class.java).setAction(ACTION_NEW_DAY),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            ),
+        )
+    }
+
+    override fun onDisabled(context: Context) {
+        PendingIntent.getBroadcast(
+            context,
+            0,
+            Intent(context, SpendingWidget::class.java).setAction(ACTION_NEW_DAY),
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+        )?.let { context.getSystemService(AlarmManager::class.java)?.cancel(it) }
+    }
+
+    private companion object {
+        const val ACTION_NEW_DAY = "com.yk.finance.widget.NEW_DAY"
     }
 
     private fun render(context: Context, manager: AppWidgetManager, ids: IntArray) {
@@ -101,6 +140,7 @@ class SpendingWidget : AppWidgetProvider() {
         // widget too. Any redraw is a chance to recover them: the scan redraws the widget
         // again if it filed anything, and finds nothing new the second time, so it settles.
         app.requestCatchUp()
+        scheduleNewDay(context)
         val pending = goAsync()
 
         CoroutineScope(Dispatchers.IO).launch {
@@ -118,52 +158,44 @@ class SpendingWidget : AppWidgetProvider() {
 
     /** Same figures as the app's Budgets screen. See [WidgetFigures]. */
     private suspend fun snapshot(app: FinanceApplication): WidgetState.Snapshot =
-        WidgetFigures.read(app.dao, System.currentTimeMillis())
+        WidgetFigures.read(
+            app.dao,
+            System.currentTimeMillis(),
+            app.prefs.spendingPlan,
+        )
 
     private fun build(context: Context, state: WidgetState.Snapshot): RemoteViews =
         RemoteViews(context.packageName, R.layout.widget_spending).apply {
             setTextViewText(R.id.widget_period, state.periodLabel)
-            setTextViewText(R.id.widget_balance, "Bal: ${WidgetState.shortRupees(state.totalBalancePaise)}")
+            setTextViewText(R.id.widget_payday, " · ${WidgetState.paydayText(state.daysToPayday)}")
+            setTextViewText(R.id.widget_balance, "Bal ${WidgetState.shortRupees(state.totalBalancePaise)}")
+            setTextViewText(R.id.widget_today, WidgetState.shortRupees(state.todayPaise))
+            val safe = state.safe
+            setTextViewText(R.id.widget_safe, safe?.let { WidgetState.shortRupees(it.amountPaise.coerceAtLeast(0)) } ?: "–")
+            setTextViewText(R.id.widget_safe_label, safe?.label ?: "safe to spend")
 
+            setViewVisibility(R.id.widget_bar, if (state.hasBar && !state.exceeded) View.VISIBLE else View.GONE)
+            setViewVisibility(R.id.widget_bar_over, if (state.exceeded) View.VISIBLE else View.GONE)
+            setProgressBar(
+                if (state.exceeded) R.id.widget_bar_over else R.id.widget_bar, 100, state.barPercent, false,
+            )
+            val spent = WidgetState.shortRupees(state.spentPaise)
             setTextViewText(
-                R.id.widget_amount,
-                when (state.ceiling) {
-                    // "in" is doing real work: it is the only thing on the widget that
-                    // says the ceiling is what arrived rather than what you decided.
-                    WidgetState.Ceiling.INCOME ->
-                        "${WidgetState.shortRupees(state.spentPaise)} of " +
-                            "${WidgetState.shortRupees(state.ceilingPaise)} in"
-                    WidgetState.Ceiling.BUDGET ->
-                        "${WidgetState.shortRupees(state.spentPaise)} of " +
-                            WidgetState.shortRupees(state.ceilingPaise)
-                    WidgetState.Ceiling.NONE ->
-                        "${WidgetState.shortRupees(state.spentPaise)} spent"
+                R.id.widget_left,
+                when {
+                    !state.hasBar -> "$spent spent this cycle"
+                    state.exceeded -> "$spent, over by ${WidgetState.shortRupees(state.overPaise)}"
+                    // Says which ceiling it is: one you set, or simply what came in.
+                    else -> "$spent of ${WidgetState.shortRupees(state.ceilingPaise)}" +
+                        if (state.ceiling == WidgetState.Ceiling.INCOME) " income" else ""
                 },
             )
 
-            setViewVisibility(R.id.widget_bar_row, if (state.hasBar) View.VISIBLE else View.GONE)
-            if (state.hasBar) {
-                if (state.exceeded) {
-                    setViewVisibility(R.id.widget_bar, View.GONE)
-                    setViewVisibility(R.id.widget_bar_over, View.VISIBLE)
-                    setProgressBar(R.id.widget_bar_over, 100, state.barPercent, false)
-                } else {
-                    setViewVisibility(R.id.widget_bar, View.VISIBLE)
-                    setViewVisibility(R.id.widget_bar_over, View.GONE)
-                    setProgressBar(R.id.widget_bar, 100, state.barPercent, false)
-                }
-                setTextViewText(R.id.widget_percent, "${state.percent}%")
-            }
-
-            val days = "${state.daysToPayday} days"
             setTextViewText(
-                R.id.widget_footer,
-                when {
-                    // Said plainly rather than shown as an empty trough: a bar at zero
-                    // reads as "you have spent nothing", which is a different claim.
-                    state.ceiling == WidgetState.Ceiling.NONE -> "waiting for salary · $days"
-                    state.exceeded -> "over by ${WidgetState.shortRupees(state.overPaise)} · $days"
-                    else -> "${WidgetState.shortRupees(state.remainingPaise)} left · $days"
+                R.id.widget_categories,
+                if (state.topCategories.isEmpty()) "Nothing spent yet this cycle"
+                else state.topCategories.joinToString("  ·  ") {
+                    "${it.name} ${WidgetState.shortRupees(it.amountPaise)}"
                 },
             )
 

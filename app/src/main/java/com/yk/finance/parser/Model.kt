@@ -7,12 +7,23 @@ enum class Direction { DEBIT, CREDIT }
  * How the money moved. Detected independently of message layout, because the
  * channel keywords are far more stable across banks than the sentence structure.
  */
-enum class Channel { UPI, ATM, POS, MOBILE_BANKING, NET_BANKING, UNKNOWN }
+enum class Channel {
+    UPI, ATM, POS, MOBILE_BANKING, NET_BANKING, UNKNOWN,
+
+    /** Taken by a merchant under a standing permission: UPI AutoPay, NACH, a standing instruction. */
+    AUTOPAY,
+}
 
 /** A message the parser understood completely. */
 data class ParsedSms(
     val bank: String,
-    /** Masked digits only, as printed: ICICI gives 3 ("150"), Union gives 4 ("2209"). */
+    /**
+     * Masked digits only, as printed: ICICI gives 3 ("150"), Union gives 4 ("2209").
+     *
+     * Blank when the message names no account at all, which ICICI's auto pay alert does not.
+     * Only a [PatternSpec.accountOptional] pattern can produce that, and the ingestor either
+     * works out which account it was or leaves the message in the tray.
+     */
     val accountToken: String,
     val direction: Direction,
     val amountPaise: Long,
@@ -55,6 +66,9 @@ data class ParsedSms(
      * keeps for a dated row with no time.
      */
     val timeWasInferred: Boolean = false,
+
+    /** [accountToken] was worked out by the ingestor, not printed by the bank. */
+    val accountWasAssumed: Boolean = false,
 )
 
 /** The three things that can happen to an incoming SMS. */

@@ -757,3 +757,34 @@ Every one of India's 12 Public Sector Banks now has tested pattern coverage:
 11. **Bank of Maharashtra** (`BOM`)
 12. **Punjab & Sind Bank** (`PSB`)
 
+---
+
+## Auto pays, and Union's shorter template
+
+Gathered 2026-12-26 from the scrubbed corpus in `ml/data/real.jsonl`, so names and digits are
+replacements. The ids are the corpus's own.
+
+**ICICI auto pay taken. Names no account, so the app fills in the only ICICI account or asks** (`real-00167`)
+
+> Your account has been debited with Rs 649.00 towards Rohan Das for AutoPay MERCHANTMANDATE. RRN 736868427819. Avl Bal Rs 10,000.00-ICICI Bank
+
+**ICICI card standing instruction taken** (`real-00963`)
+
+> Dear Customer, we have successfully processed the payment of INR 1300.00 for Google Play, as per the Standing Instruction XVhmP8B8PB, on 30/10/2025 for your ICICI Bank Credit Card 8813. To manage your Standing Instructions, visit https://icici.co/wG9Azx/Awy3p4 >Cards >Credit Cards>Standing Instructions and Recurring Charges>Manage Standing Instructions.
+
+**Union debit** (`real-00404`)
+
+> Union Bank of India A/c*1197 Dr Rs166.00 on 15-11-26 21:26 by MB 2411824259 PVR CINEMAS, Bal Rs137.57 Not U?Call 45615753/SMS BLOCK 1234 to 2422420598
+
+**Union credit** (`real-00405`)
+
+> Union Bank of India A/c*4241 Cr Rs500.00 on 15-11-26 10:05 by MB 8781875471 SAMPLE SENDER, Bal Rs637.57 Not U?Call 7888908618
+
+**SBI NACH debit** (`real-00825`)
+
+> Dear Customer, Your A/C XXXXX470326 has a debit by NACH of Rs 44,734.00 on 05/12/25. Avl Bal Rs 1,29,984.59. Download YONO - SBI
+
+**Not found:** a real Union message for an auto pay being taken, and a real ICICI or Union
+savings-account message for one being set up or cancelled. Set-up messages in an unknown
+wording are read loosely by `AutoPayNotice.kt` and marked as a guess, with the bank's words
+shown. Nothing read that way touches the ledger. Replace the guess when a sample turns up.

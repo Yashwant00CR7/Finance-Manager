@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.yk.finance.data.Account
 import com.yk.finance.data.AccountAlias
 import com.yk.finance.data.AccountKind
+import com.yk.finance.data.AutoPay
 import com.yk.finance.data.Budget
 import com.yk.finance.data.Category
 import com.yk.finance.data.CategoryRule
@@ -19,6 +20,8 @@ import com.yk.finance.data.QuickAddSuggestion
 import com.yk.finance.data.Sharing
 import com.yk.finance.data.Txn
 import com.yk.finance.data.TxnSource
+import com.yk.finance.domain.AutoPaySummary
+import com.yk.finance.domain.AutoPays
 import com.yk.finance.domain.BudgetEvaluator
 import com.yk.finance.domain.BudgetProgress
 import com.yk.finance.domain.BudgetResolver
@@ -31,13 +34,13 @@ import com.yk.finance.domain.Looks
 import com.yk.finance.domain.Period
 import com.yk.finance.domain.Periods
 import com.yk.finance.domain.Repository
+import com.yk.finance.domain.SafeToSpend
+import com.yk.finance.domain.SpendingPlan
 import com.yk.finance.domain.SplitPart
 import com.yk.finance.domain.Splitter
 import com.yk.finance.domain.UNCATEGORISED
 import com.yk.finance.importer.DryRunResult
 import com.yk.finance.parser.Direction
-import java.time.temporal.ChronoUnit
-import kotlin.math.abs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -112,6 +115,7 @@ data class UiState(
     val cycle: CycleState? = null,
     val boundaries: List<CycleBoundary> = emptyList(),
     val rules: List<CategoryRule> = emptyList(),
+    val autoPays: List<AutoPay> = emptyList(),
 ) {
     val bankAccounts get() = accounts.filter { it.kind == AccountKind.BANK }
 
@@ -204,6 +208,27 @@ class FinanceViewModel(
         _notifyOnRecord.value = on
     }
 
+    private val _showAutoPays = MutableStateFlow(prefs.showAutoPays)
+    val showAutoPays: StateFlow<Boolean> = _showAutoPays
+
+    fun setShowAutoPays(on: Boolean) {
+        prefs.showAutoPays = on
+        _showAutoPays.value = on
+    }
+
+    private val _spendingPlan = MutableStateFlow(prefs.spendingPlan)
+    val spendingPlan: StateFlow<SpendingPlan> = _spendingPlan
+
+    fun setSpendingPlan(plan: SpendingPlan) {
+        prefs.spendingPlan = plan
+        _spendingPlan.value = plan
+    }
+
+    fun setPaydayDay(day: Int) = viewModelScope.launch {
+        repository.setPaydayDay(day)
+        refreshDerived()
+    }
+
     private val _guessStats = MutableStateFlow(GuessStats(prefs.guessesConfirmed, prefs.guessesCorrected))
     val guessStats: StateFlow<GuessStats> = _guessStats
 
@@ -271,7 +296,18 @@ class FinanceViewModel(
             boundaries = extras.boundaries,
             rules = extras.rules,
         )
+    }.combine(repository.autoPays) { base, autoPays ->
+        base.copy(autoPays = autoPays)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
+
+    /** Every auto pay, over the whole ledger rather than one cycle: most are taken monthly. */
+    val autoPays: StateFlow<List<AutoPaySummary>> = state
+        .map { AutoPays.summarise(it.autoPays, it.transactions) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun forgetAutoPay(summary: AutoPaySummary) = viewModelScope.launch {
+        repository.forgetAutoPay(summary.merchant)
+    }
 
     // ----- the period strip -----
 
@@ -285,8 +321,7 @@ class FinanceViewModel(
     /**
      * Salary cycle periods matching the home screen widget.
      *
-     * Walks the recorded cycle boundaries and ensures the current active cycle is
-     * included and marked open.
+     * Both come from [CycleBackfill.derive], so they cannot be in different cycles.
      */
     val periods: StateFlow<List<Period>> = state
         .map { s ->
@@ -316,6 +351,14 @@ class FinanceViewModel(
      * The salary cycles matching the app's derived periods, for the Settings card.
      */
     val salaryCycles: StateFlow<List<Period>> = periods
+
+    /** Always about the cycle you are in, whichever one is being looked at. */
+    val safeToSpend: StateFlow<SafeToSpend?> = combine(state, periods, autoPays, spendingPlan) { s, all, pays, plan ->
+        SafeToSpend.of(
+            s.transactions, s.accounts, all, s.budgets, pays, plan,
+            s.cycle?.paydayDay ?: CycleCalculator.LAST_WEEKDAY, System.currentTimeMillis(),
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun showPreviousPeriod() {
         val list = periods.value
@@ -893,21 +936,13 @@ class FinanceViewModel(
             accounts: List<Account>,
             now: Long,
         ): List<Period> {
-            val earliest = transactions.minOfOrNull { it.occurredAt }
-            val accountsById = accounts.associateBy { it.id }
-            val candidates = transactions
-                .filter { it.direction == Direction.CREDIT }
-                .map { txn ->
-                    CycleBackfill.SalaryCandidate(
-                        txnId = txn.id,
-                        occurredAt = txn.occurredAt,
-                        amountPaise = txn.amountPaise,
-                        payee = txn.payee,
-                        bank = accountsById[txn.accountId]?.bank,
-                    )
-                }
-
-            val derived = CycleBackfill.derive(candidates, cycleState, earliest, now).map {
+            val boundaries = CycleBackfill.derive(
+                credits = CycleBackfill.candidates(transactions, accounts),
+                state = cycleState,
+                earliestTxnMillis = transactions.minOfOrNull { it.occurredAt },
+                now = now,
+                recorded = recordedBoundaries,
+            ).map {
                 CycleBoundary(
                     startMillis = it.startMillis,
                     source = it.source,
@@ -915,46 +950,6 @@ class FinanceViewModel(
                     txnId = it.txnId,
                 )
             }
-
-            val boundaries = derived.toMutableList()
-            // Estimated boundaries first, observed ones last: each recorded boundary
-            // retires whatever already sits within the window of it, so the order
-            // decides which of two near-duplicates survives. A FALLBACK row written
-            // before the salary actually landed and the SALARY row written when it did
-            // are the same payday, and the one read from a real credit must be the one
-            // that stays - otherwise the strip showed two "October" cycles a few days
-            // apart, the first of them nearly empty.
-            for (recorded in recordedBoundaries.sortedBy { if (it.inferred) 0 else 1 }) {
-                boundaries.removeAll { b ->
-                    abs(
-                        ChronoUnit.DAYS.between(
-                            CycleCalculator.toLocalDate(b.startMillis),
-                            CycleCalculator.toLocalDate(recorded.startMillis),
-                        ),
-                    ) <= CycleBackfill.MATCH_WINDOW_DAYS
-                }
-                boundaries.add(recorded)
-            }
-
-            val currentCycle = cycleState ?: CycleCalculator.seed(now)
-            if (boundaries.none { it.startMillis == currentCycle.cycleStartMillis }) {
-                boundaries.removeAll { b ->
-                    abs(
-                        ChronoUnit.DAYS.between(
-                            CycleCalculator.toLocalDate(b.startMillis),
-                            CycleCalculator.toLocalDate(currentCycle.cycleStartMillis),
-                        ),
-                    ) <= CycleBackfill.MATCH_WINDOW_DAYS
-                }
-                boundaries.add(
-                    CycleBoundary(
-                        startMillis = currentCycle.cycleStartMillis,
-                        source = if (currentCycle.salaryAmountPaise != null) "SALARY" else "FALLBACK",
-                        inferred = currentCycle.salaryAmountPaise == null,
-                    ),
-                )
-            }
-
             return Periods.from(boundaries, now)
         }
     }

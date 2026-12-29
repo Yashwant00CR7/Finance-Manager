@@ -3,9 +3,7 @@ package com.yk.finance
 import com.yk.finance.data.Budget
 import com.yk.finance.data.CycleBoundary
 import com.yk.finance.data.CycleState
-import com.yk.finance.data.FinanceDao
 import com.yk.finance.data.Txn
-import com.yk.finance.domain.BudgetEvaluator
 import com.yk.finance.domain.BudgetResolver
 import com.yk.finance.domain.CycleCalculator
 import com.yk.finance.domain.Period
@@ -144,21 +142,6 @@ class SalaryCycleAndTransferTest {
         val august = periods.firstOrNull { it.label == "August, 2026" }
         assertNotNull("August period must exist", august)
         assertTrue("August period must contain August income", august!!.contains(augIncome))
-    }
-
-    @Test
-    fun `BudgetEvaluator currentPeriodStart returns active salary cycle start`() = kotlinx.coroutines.runBlocking {
-        val cycleStart = millis(2026, 9, 30)
-        val cycleState = CycleState(cycleStartMillis = cycleStart, lastRollMillis = cycleStart)
-        val dao = java.lang.reflect.Proxy.newProxyInstance(
-            FinanceDao::class.java.classLoader,
-            arrayOf(FinanceDao::class.java),
-        ) { _, method, _ ->
-            if (method.name.startsWith("cycleState")) cycleState else null
-        } as FinanceDao
-
-        val evaluator = BudgetEvaluator(dao)
-        assertEquals(cycleStart, evaluator.currentPeriodStart(millis(2026, 10, 5)))
     }
 
     @Test

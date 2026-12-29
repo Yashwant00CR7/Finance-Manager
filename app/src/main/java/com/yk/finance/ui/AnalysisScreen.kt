@@ -2,6 +2,7 @@ package com.yk.finance.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -25,6 +27,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -38,10 +41,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.yk.finance.domain.AutoPaySummary
+import com.yk.finance.domain.CycleCalculator
 import com.yk.finance.domain.Ledger
 import com.yk.finance.domain.formatRupees
 import com.yk.finance.ui.theme.LocalMoneyColors
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * Where the period's money went, as a ring and a ranked list.
@@ -56,6 +64,8 @@ fun AnalysisScreen(vm: FinanceViewModel) {
     val income by vm.showIncomeAnalysis.collectAsState()
     var menuOpen by remember { mutableStateOf(false) }
     val money = LocalMoneyColors.current
+    val autoPays by vm.autoPays.collectAsState()
+    val showAutoPays by vm.showAutoPays.collectAsState()
 
     LazyColumn(
         Modifier.fillMaxWidth(),
@@ -89,6 +99,8 @@ fun AnalysisScreen(vm: FinanceViewModel) {
                     modifier = Modifier.padding(32.dp),
                 )
             }
+            if (!income && showAutoPays) autoPaySection(autoPays, vm::forgetAutoPay)
+            item { Spacer(Modifier.height(96.dp)) }
             return@LazyColumn
         }
 
@@ -160,7 +172,110 @@ fun AnalysisScreen(vm: FinanceViewModel) {
             }
         }
 
+        if (!income && showAutoPays) autoPaySection(autoPays, vm::forgetAutoPay)
+
         item { Spacer(Modifier.height(96.dp)) }
+    }
+}
+
+private val AUTO_PAY_DATE = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)
+
+private fun dateOf(millis: Long): String = CycleCalculator.toLocalDate(millis).format(AUTO_PAY_DATE)
+
+/**
+ * Every auto pay the app knows about and what each has taken, across all cycles.
+ *
+ * Shown even when empty: "none seen yet" is an answer, and a missing section is not.
+ */
+private fun LazyListScope.autoPaySection(
+    autoPays: List<AutoPaySummary>,
+    onForget: (AutoPaySummary) -> Unit,
+) {
+    item {
+        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 8.dp)) {
+            Text("Auto pays", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                if (autoPays.isEmpty()) {
+                    "None seen yet. One appears here when your bank says it was set up, or when its first payment is taken."
+                } else {
+                    "All payments so far, not only this cycle."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = LocalMoneyColors.current.muted,
+            )
+        }
+    }
+    items(autoPays) { AutoPayRow(it, onForget) }
+}
+
+@Composable
+private fun AutoPayRow(autoPay: AutoPaySummary, onForget: (AutoPaySummary) -> Unit) {
+    val money = LocalMoneyColors.current
+    var open by remember(autoPay.merchant) { mutableStateOf(false) }
+    val setUp = autoPay.setUp
+
+    Column(Modifier.fillMaxWidth().clickable { open = !open }) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(
+                    autoPay.merchant,
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    formatRupees(autoPay.totalPaise),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (autoPay.payments.isEmpty()) money.muted else money.expense,
+                )
+            }
+            Text(
+                buildList {
+                    setUp?.endedAt?.let { add("cancelled ${dateOf(it)}") }
+                        ?: setUp?.setUpAt?.let { add("set up ${dateOf(it)}") }
+                    setUp?.limitPaise?.let { add("up to ${formatRupees(it)}") }
+                    setUp?.frequency?.let { add(it) }
+                    val n = autoPay.payments.size
+                    add(if (n == 0) "no payments yet" else "$n payment${if (n == 1) "" else "s"}")
+                }.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = money.muted,
+            )
+            if (open) {
+                autoPay.payments.take(12).forEach { txn ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(dateOf(txn.occurredAt), style = MaterialTheme.typography.bodyMedium)
+                        Text(formatRupees(txn.amountPaise), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                if (autoPay.matchedByName > 0) {
+                    Text(
+                        "${autoPay.matchedByName} matched by name: the bank's message did not say auto pay.",
+                        Modifier.padding(top = 6.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = money.muted,
+                    )
+                }
+                if (setUp != null) {
+                    // A guess is shown with the words it was made from, so it can be judged.
+                    if (setUp.isGuess) {
+                        Text(
+                            "Please check. The bank said: ${setUp.rawMessage}",
+                            Modifier.padding(top = 6.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = money.muted,
+                        )
+                    }
+                    TextButton(onClick = { onForget(autoPay) }) { Text("Remove from this list") }
+                }
+            }
+        }
     }
 }
 

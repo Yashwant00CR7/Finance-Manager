@@ -162,6 +162,17 @@ val MIGRATION_8_9 = object : Migration(8, 9) {
     }
 }
 
+/**
+ * Schema 10: auto pays.
+ *
+ * One new table and nothing else touched. See [SchemaV10].
+ */
+val MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        SchemaV10.STATEMENTS.forEach(db::execSQL)
+    }
+}
+
 @Database(
     entities = [
         Account::class, Txn::class, Category::class, CategoryRule::class,
@@ -169,7 +180,7 @@ val MIGRATION_8_9 = object : Migration(8, 9) {
         ImportBatch::class, ImportedRow::class, CycleBoundary::class,
         ConfirmedPattern::class, LearnedPattern::class,
         AccountAlias::class, IgnoredAccount::class,
-        SeenMessage::class,
+        SeenMessage::class, AutoPay::class,
     ],
     version = AppDatabase.SCHEMA_VERSION,
     exportSchema = true,
@@ -179,7 +190,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): FinanceDao
 
     companion object {
-        const val SCHEMA_VERSION = 9
+        const val SCHEMA_VERSION = 10
         const val DB_NAME = "finance.db"
 
         @Volatile private var instance: AppDatabase? = null
@@ -196,6 +207,7 @@ abstract class AppDatabase : RoomDatabase() {
                 .addMigrations(
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
                     MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
+                    MIGRATION_9_10,
                 )
                 .build()
         }

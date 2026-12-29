@@ -6,6 +6,7 @@ import android.content.Intent
 import android.provider.Telephony
 import android.util.Log
 import com.yk.finance.FinanceApplication
+import com.yk.finance.domain.AutoPayAlert
 import com.yk.finance.domain.AttentionPrompt
 import com.yk.finance.domain.CategoryPrompt
 import com.yk.finance.domain.InboxSms
@@ -79,6 +80,8 @@ class SmsReceiver : BroadcastReceiver() {
                         Log.d(TAG, "awaiting confirmation of ${outcome.patternId}")
                         promptForAttention(app, context, sender)
                     }
+                    is IngestOutcome.AutoPayChanged ->
+                        if (app.prefs.showAutoPays) AutoPayAlert.notify(context, outcome.autoPay)
                     is IngestOutcome.Ignored -> Log.d(TAG, "ignored: ${outcome.reason}")
                 }
             } catch (t: Throwable) {

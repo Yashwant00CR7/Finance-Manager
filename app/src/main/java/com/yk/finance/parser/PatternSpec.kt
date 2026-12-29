@@ -65,7 +65,7 @@ enum class BalanceMeaning {
  *
  * Recognised group names, all optional except where stated:
  *  - `amount`  (REQUIRED) the transaction amount
- *  - `acct`    (REQUIRED) the masked account digits, digits only
+ *  - `acct`    (REQUIRED unless [accountOptional]) the masked account digits, digits only
  *  - `date`    the transaction date in any format [parseIndianDate] understands
  *  - `time`    a companion time for `date`
  *  - `dir`     the direction word, when and only when [direction] is null
@@ -130,6 +130,13 @@ data class PatternSpec(
      * one-line mapping to an account kind.
      */
     val isCard: Boolean = false,
+
+    /**
+     * The bank does not say which account this was. The parse then carries a blank account,
+     * and it is the ingestor that decides: one account at that bank answers the question,
+     * and any other number of them leaves the message in the tray.
+     */
+    val accountOptional: Boolean = false,
 
     /**
      * Where the sample that justifies this pattern came from. Required for

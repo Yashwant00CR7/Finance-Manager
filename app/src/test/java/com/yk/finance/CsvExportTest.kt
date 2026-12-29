@@ -13,6 +13,7 @@ import com.yk.finance.data.MIGRATION_5_6
 import com.yk.finance.data.MIGRATION_6_7
 import com.yk.finance.data.MIGRATION_7_8
 import com.yk.finance.data.MIGRATION_8_9
+import com.yk.finance.data.MIGRATION_9_10
 import com.yk.finance.data.Txn
 import com.yk.finance.data.TxnSource
 import com.yk.finance.parser.Channel
@@ -182,7 +183,7 @@ class MigrationVersionTest {
         // until the app is fixed and reinstalled.
         val chain = listOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
-            MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
+            MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
         )
             .sortedBy { it.startVersion }
 
