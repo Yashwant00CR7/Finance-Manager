@@ -36,8 +36,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import com.yk.finance.FinanceApplication
+import com.yk.finance.domain.CatchUpAlert
 import com.yk.finance.domain.CycleCalculator
 import com.yk.finance.ui.theme.LocalMoneyColors
+import kotlinx.coroutines.launch
 
 /**
  * Settings, and the one place the salary machinery explains itself.
@@ -61,6 +66,8 @@ fun SettingsSection(vm: FinanceViewModel, state: UiState) {
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (!smsGranted) MissingSmsPermissionCard() else if (!inboxGranted) MissingInboxReadCard()
+
+        if (inboxGranted) MissedMessagesCard()
 
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
@@ -246,6 +253,43 @@ fun SettingsSection(vm: FinanceViewModel, state: UiState) {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** The person's own way to say "something is missing", and an answer that shows what was looked at. */
+@Composable
+private fun MissedMessagesCard() {
+    val app = LocalContext.current.applicationContext as FinanceApplication
+    val scope = rememberCoroutineScope()
+    var looking by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<String?>(null) }
+
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Text("Missing a payment?", fontWeight = FontWeight.Bold)
+            Text(
+                "Looks through the last 60 days of messages on this phone. Anything not in your " +
+                    "records is added, or put in the Inbox if it needs a check. Payments you " +
+                    "deleted may be offered there again.",
+                style = MaterialTheme.typography.bodySmall,
+                color = LocalMoneyColors.current.muted,
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                enabled = !looking,
+                onClick = {
+                    looking = true
+                    scope.launch {
+                        result = CatchUpAlert.describe(app.catchUpNow(thorough = true))
+                        looking = false
+                    }
+                },
+            ) { Text(if (looking) "Looking..." else "Look for missed messages") }
+            result?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, style = MaterialTheme.typography.bodySmall)
             }
         }
     }

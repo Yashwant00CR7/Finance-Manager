@@ -29,7 +29,10 @@ class CatchUpTest {
     private val dao = InMemoryDao()
     private val ingestor = SmsIngestor(dao, RuleBasedParser())
     private val gate = MessageGate(dao, ingestor)
-    private val state = object : CatchUpState { override var lastScanAt: Long? = null }
+    private val state = object : CatchUpState {
+        override var lastScanAt: Long? = null
+        override var backfilled = false
+    }
     private val catchUp = CatchUp(dao, gate, state)
     private val now = 1_792_000_000_000L
 
@@ -126,25 +129,21 @@ class CatchUpTest {
     }
 
     @Test
-    fun `the first scan starts a day before the newest processed message`() = runTest {
+    fun `the first scan covers thirty days whatever has been filed already`() = runTest {
         ingestor.ingest("AD-UNIONB", unionDebit, now - 3 * DAY)
-        val newest = dao.latestSmsTxnAt()!!
-        assertEquals(maxOf(now - 30 * DAY, newest - DAY), catchUp.windowStartForTest(now))
+        val inbox = Inbox(emptyList())
+        catchUp.run(inbox, now)
+        assertEquals(now - 30 * DAY, inbox.askedFrom)
     }
 
     @Test
-    fun `the first scan never reaches back more than thirty days`() = runTest {
-        assertEquals(now - 30 * DAY, catchUp.windowStartForTest(now))
-    }
-
-    @Test
-    fun `later scans start just before the previous one`() = runTest {
+    fun `later scans start two days before the previous one`() = runTest {
         val inbox = Inbox(emptyList())
         catchUp.run(inbox, now)
         assertEquals(now, state.lastScanAt)
 
         catchUp.run(inbox, now + DAY)
-        assertEquals(now - 10 * MINUTE, inbox.askedFrom)
+        assertEquals(now - 2 * DAY, inbox.askedFrom)
     }
 
     @Test

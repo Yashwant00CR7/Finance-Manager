@@ -772,7 +772,8 @@ replacements. The ids are the corpus's own.
 
 > Dear Customer, we have successfully processed the payment of INR 1300.00 for Google Play, as per the Standing Instruction XVhmP8B8PB, on 30/10/2025 for your ICICI Bank Credit Card 8813. To manage your Standing Instructions, visit https://icici.co/wG9Azx/Awy3p4 >Cards >Credit Cards>Standing Instructions and Recurring Charges>Manage Standing Instructions.
 
-**Union debit** (`real-00404`)
+**Union debit** (`real-00404`; the same template arrived on the owner's phone on 2026-12-29
+with `Fv.` before the payee, so it is verified and lives in `BankRules.kt`)
 
 > Union Bank of India A/c*1197 Dr Rs166.00 on 15-11-26 21:26 by MB 2411824259 PVR CINEMAS, Bal Rs137.57 Not U?Call 45615753/SMS BLOCK 1234 to 2422420598
 

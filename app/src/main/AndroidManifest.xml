@@ -10,6 +10,10 @@
          below, what it reads cannot leave the phone. -->
     <uses-permission android:name="android.permission.READ_SMS" />
 
+    <!-- Look for missed messages after a restart. Those that arrive before the first unlock
+         are never delivered to the app. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <!--
         The app has no network access, and this is what keeps it that way.
 
@@ -55,14 +59,28 @@
             </intent-filter>
         </activity>
 
-        <!-- SMS_RECEIVED is a high-priority broadcast and wakes the app even in Doze,
-             so no foreground service or WorkManager scheduling is needed. -->
+        <!-- SMS_RECEIVED is a high-priority broadcast and wakes the app even in Doze. The
+             two entries after it cover the phones and moments where it never comes. -->
         <receiver
             android:name=".sms.SmsReceiver"
             android:exported="true"
             android:permission="android.permission.BROADCAST_SMS">
             <intent-filter android:priority="999">
                 <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name=".sms.InboxWatch"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <receiver
+            android:name=".sms.RestartReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 

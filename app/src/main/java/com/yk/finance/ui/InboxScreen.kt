@@ -44,6 +44,7 @@ import com.yk.finance.data.PendingReview
 import com.yk.finance.data.Txn
 import com.yk.finance.domain.AccountRemoval
 import com.yk.finance.domain.AttentionPrompt
+import com.yk.finance.domain.SmsIngestor
 import com.yk.finance.domain.formatRupees
 import com.yk.finance.parser.Direction
 import com.yk.finance.parser.ParsedSms
@@ -482,8 +483,12 @@ private fun ConfirmCard(vm: FinanceViewModel, review: PendingReview, sms: Parsed
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "First time reading this kind of message from ${sms.bank}. " +
-                    "Confirm once and the app will file them itself from now on.",
+                if (review.reason.startsWith(SmsIngestor.HELD)) {
+                    "Check this one: ${review.reason.removePrefix(SmsIngestor.HELD)}."
+                } else {
+                    "First time reading this kind of message from ${sms.bank}. " +
+                        "Confirm once and the app will file them itself from now on."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = LocalMoneyColors.current.muted,
             )

@@ -7,9 +7,12 @@ Android/Kotlin app that books bank SMS alerts into an offline ledger. Current di
 not only its owner**: personal facts are settings with sensible defaults, never fixed rules.
 
 ## Status now
+- **Missed bank messages (2027-01-01): fixed, unit-tested, and tried on an Android 15 emulator
+  by updating over the 26 December build. Not yet on the owner's phone.**
+  Still 2.7.1 (17), no database change. Build: `FinanceManager-v2.7.1-missed-messages.apk`.
 - **New code under the old version number, 2.7.1 (17): built and unit-tested, not yet seen
   on a phone.** Auto pays, payday setting, safe
-  to spend, monthly saving, new widget, category fix from the list. Uncommitted.
+  to spend, monthly saving, new widget, category fix from the list.
 - **Power-saving catch-up: built, unit-tested, APK built (v2.8.0). Not yet verified on a
   device in saver mode** — owner to test.
 - **ML dataset + CRF (`ml/`): done for round one.** The set has 1,183 real scrubbed
@@ -41,11 +44,21 @@ not only its owner**: personal facts are settings with sensible defaults, never 
 - Dedupe via a `seen_messages` table (schema v9): SHA-256 of sender+body, plus the
   network sent-time in seconds. Both live receiver and scan claim through `MessageGate`.
   Rejected: timestamp watermark only (out-of-order messages slip or double).
-- Scan triggers: app comes to foreground, power saver switched off (runtime receiver),
-  and right after READ_SMS is granted. Rejected for now: boot, periodic WorkManager.
-- First scan: from newest processed SMS txn/tray item minus 1 day, capped at 30 days.
-  Later scans: from the last scan minus 10 minutes. Messages already on the ledger or in
-  the tray by exact text are skipped (covers pre-v9 history).
+- Scan triggers: app opened, power saver off, READ_SMS granted, widget redraw, after every live
+  message, after a restart or an update (`RestartReceiver`), and about 30 seconds after the
+  inbox changes with the app closed (`InboxWatch`, a content-triggered job). Boot was rejected
+  earlier; reversed because messages before the first unlock never reach the app. Still
+  rejected: periodic WorkManager (new dependency, adds nothing the watch does not cover).
+- Scan window: one full 30-day look back per install (`Prefs.inboxBackfilled`), then from two
+  days before the last scan. Settings has "Look for missed messages": 60 days, on request.
+  Rejected: starting from the newest filed message, which hid every older gap.
+- An ignored message is not marked as seen, so a better parser can read it later. A message
+  that was seen but has no record is only offered in the Inbox, and only on request.
+- A recovered payment that matches one typed in or imported (same account, amount, direction,
+  within a day) waits in the Inbox. A recovered message never overrides a newer bank balance
+  or one the owner reconciled.
+- Union's "Dr" template books itself: the owner's screenshot shows it on their own phone. "Cr"
+  still asks once.
 - Recovered messages: one summary notification, not one per payment.
 - ML: CRF first (sklearn-crfsuite), real public samples + ~30 synthetic variants per
   template, PII scrubbed to fakes, labels AMOUNT/ACCOUNT/PAYEE/DATE/TIME/BALANCE/
@@ -55,6 +68,10 @@ not only its owner**: personal facts are settings with sensible defaults, never 
   The model will never book unattended; it would propose, the user confirms.
 
 ## Change log (newest first)
+- 2027-01-01 · Missed messages · `domain/CatchUp.kt`, `domain/SmsIngestor.kt`, `sms/InboxWatch.kt`
+  (new), `sms/InboxReader.kt` (a failed read no longer counts as an empty inbox), `BankRules.kt`
+  (Union "Dr"), `Detectors.kt`, Settings card. Tests: `MissedMessagesTest`. Corpus check: 2 of
+  1,183 messages read differently, both Union "Dr", now booked without asking.
 - 2026-12-26 · still 2.7.1 (first built as 2.9.0), schema v10 · auto pays (`parser/AutoPayNotice.kt`, `domain/AutoPays.kt`,
   `AutoPayAlert.kt`), ICICI/Union/SBI patterns, one cycle rule (`CycleBackfill`,
   `CycleCalculator`), `domain/SafeToSpend.kt`, widget rebuilt, day totals and category menu in
@@ -87,7 +104,7 @@ not only its owner**: personal facts are settings with sensible defaults, never 
   OEM-independent but on-device verification is needed.
 
 ## Next steps
-0. Owner: install FinanceManager-v2.7.1-new-code.apk (not the 2.9.0 one), set payday, saving and account in Settings,
+0. Owner: install FinanceManager-v2.7.1-missed-messages.apk over the current app (never uninstall first), set payday, saving and account in Settings,
    re-add the widget, and pick from the proposal for a better version.
 1. Then grant SMS (incl. read), enable saver
    mode, receive a bank SMS, disable saver / open app, confirm one summary notification

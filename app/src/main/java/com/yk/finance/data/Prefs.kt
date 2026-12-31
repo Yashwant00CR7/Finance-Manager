@@ -73,6 +73,11 @@ class Prefs(context: Context) {
             if (value == null) remove(KEY_LAST_CATCH_UP) else putLong(KEY_LAST_CATCH_UP, value)
         }.apply()
 
+    /** Whether the one full look back through the inbox has been done. See CatchUpState. */
+    var inboxBackfilled: Boolean
+        get() = store.getBoolean(KEY_BACKFILLED, false)
+        set(value) = store.edit().putBoolean(KEY_BACKFILLED, value).apply()
+
     /** Guesses a person looked at and accepted. */
     val guessesConfirmed: Int get() = store.getInt(KEY_CONFIRMED, 0)
 
@@ -97,5 +102,6 @@ class Prefs(context: Context) {
         const val KEY_CONFIRMED = "guesses_confirmed"
         const val KEY_CORRECTED = "guesses_corrected"
         const val KEY_LAST_CATCH_UP = "last_catch_up_at"
+        const val KEY_BACKFILLED = "inbox_backfilled_2027_01"
     }
 }

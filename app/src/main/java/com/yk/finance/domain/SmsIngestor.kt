@@ -16,7 +16,9 @@ import com.yk.finance.parser.Tier
 import com.yk.finance.parser.TransactionParser
 import com.yk.finance.parser.autoPayNoticeBank
 import com.yk.finance.parser.readAutoPayNotice
+import com.yk.finance.parser.statesBalance
 import java.util.UUID
+import kotlin.math.abs
 
 /** What ingestion did, so the caller can decide whether to notify. */
 sealed interface IngestOutcome {
@@ -42,7 +44,8 @@ sealed interface IngestOutcome {
      * the tray shows the person, and whether answering it teaches the app anything.
      */
     data class AwaitingConfirmation(val patternId: String) : IngestOutcome
-    data class Ignored(val reason: String) : IngestOutcome
+    /** [byChoice] when the person switched this account off, rather than the app seeing nothing in it. */
+    data class Ignored(val reason: String, val byChoice: Boolean = false) : IngestOutcome
 
     /** An auto pay was set up or cancelled. Nothing was paid, so the ledger is untouched. */
     data class AutoPayChanged(val autoPay: AutoPay) : IngestOutcome
@@ -88,7 +91,13 @@ class SmsIngestor(
     private val model: CategoryModel? = null,
 ) {
 
-    suspend fun ingest(sender: String, body: String, receivedAt: Long): IngestOutcome {
+    /** [recovered] when a scan found this in the inbox, so it may be days old. */
+    suspend fun ingest(
+        sender: String,
+        body: String,
+        receivedAt: Long,
+        recovered: Boolean = false,
+    ): IngestOutcome {
         // First, because the parser discards these: they name an amount and no payment.
         autoPayNoticeBank(sender, body)?.let { bank ->
             readAutoPayNotice(body)?.let { notice ->
@@ -117,7 +126,7 @@ class SmsIngestor(
             is ParseResult.Parsed -> {
                 val sms = withAccount(result.sms)
                 if (sms != null) {
-                    recordIfTrusted(sms, sender, body, receivedAt)
+                    recordIfTrusted(sms, sender, body, receivedAt, recovered)
                 } else {
                     dao.insertReview(
                         PendingReview(
@@ -166,9 +175,14 @@ class SmsIngestor(
         sender: String,
         body: String,
         receivedAt: Long,
+        recovered: Boolean,
     ): IngestOutcome {
         val confirmed = sms.tier == Tier.RESEARCHED && dao.isPatternConfirmed(sms.patternId)
-        if (mayBookItself(sms.tier, confirmed)) return record(sms, receivedAt)
+        if (mayBookItself(sms.tier, confirmed)) {
+            if (!recovered || !alreadyEntered(sms)) return record(sms, receivedAt)
+            hold(sender, body, receivedAt, "you may have entered this payment yourself")
+            return IngestOutcome.Queued
+        }
 
         dao.insertReview(
             PendingReview(
@@ -180,6 +194,64 @@ class SmsIngestor(
             ),
         )
         return IngestOutcome.AwaitingConfirmation(sms.patternId)
+    }
+
+    /**
+     * Whether this payment looks like one typed in or imported while its message was missing.
+     *
+     * Only asked of messages that waited, in the inbox or the tray. A live one arrives before
+     * anybody could have typed it.
+     */
+    private suspend fun alreadyEntered(sms: ParsedSms): Boolean {
+        val accountId = accountFor(sms)?.id
+        val unlinked = dao.allAccounts().filter(AccountRemoval::isUnbound).map { it.id }
+        return (unlinked + listOfNotNull(accountId)).any { id ->
+            dao.txnsForAccount(id).any {
+                it.rawMessage == null &&
+                    (it.source == TxnSource.MANUAL || it.source == TxnSource.IMPORT) &&
+                    it.direction == sms.direction &&
+                    it.amountPaise == sms.amountPaise &&
+                    abs(it.occurredAt - sms.occurredAt) <= CatchUp.DAY
+            }
+        }
+    }
+
+    /** Puts a message in the tray for a person to decide, and keeps [fileQueued] off it. */
+    private suspend fun hold(sender: String, body: String, receivedAt: Long, why: String) =
+        dao.insertReview(
+            PendingReview(sender = sender, rawMessage = body, receivedAt = receivedAt, reason = HELD + why),
+        )
+
+    /**
+     * Offers a message the app has handled before but has no record of. See MessageGate.lookAgain.
+     *
+     * Ignored when it is not a payment, is for an account that was switched off, or is a second
+     * alert for something the ledger already has.
+     */
+    suspend fun offerAgain(sender: String, body: String, receivedAt: Long): IngestOutcome {
+        when (val result = parser.parse(sender, body, receivedAt, usableTemplates())) {
+            is ParseResult.Ignored -> return IngestOutcome.Ignored(result.reason)
+            is ParseResult.NeedsReview -> Unit
+            is ParseResult.Parsed -> {
+                val sms = result.sms
+                if (dao.isAccountIgnored(sms.bank, sms.accountToken)) {
+                    return IngestOutcome.Ignored("switched off", byChoice = true)
+                }
+                accountFor(sms)?.let { account ->
+                    val known = dao.txnsForAccount(account.id).firstOrNull {
+                        it.direction == sms.direction && it.amountPaise == sms.amountPaise &&
+                            if (sms.reference != null && it.reference != null) {
+                                it.reference == sms.reference
+                            } else {
+                                abs(it.occurredAt - sms.occurredAt) <= CatchUp.DAY
+                            }
+                    }
+                    if (known != null) return IngestOutcome.DroppedDuplicate(known.id)
+                }
+            }
+        }
+        hold(sender, body, receivedAt, "in your messages but not in your records")
+        return IngestOutcome.Queued
     }
 
     /**
@@ -244,10 +316,11 @@ class SmsIngestor(
         val learned = usableTemplates()
         var filed = 0
         for (review in dao.allReviews()) {
+            if (review.reason.startsWith(HELD)) continue
             val parsed = (parser.parse(review.sender, review.rawMessage, review.receivedAt, learned)
                 as? ParseResult.Parsed)?.sms?.let { withAccount(it) } ?: continue
             val confirmed = parsed.tier == Tier.RESEARCHED && dao.isPatternConfirmed(parsed.patternId)
-            if (!mayBookItself(parsed.tier, confirmed)) continue
+            if (!mayBookItself(parsed.tier, confirmed) || alreadyEntered(parsed)) continue
             record(parsed, review.receivedAt)
             dao.dismissReview(review.id)
             filed++
@@ -278,7 +351,10 @@ class SmsIngestor(
         // Asked for by name when an account was deleted. Checked before anything else,
         // because the next step would otherwise create that account again.
         if (dao.isAccountIgnored(sms.bank, sms.accountToken)) {
-            return IngestOutcome.Ignored("messages for ${sms.bank} ..${sms.accountToken} are switched off")
+            return IngestOutcome.Ignored(
+                "messages for ${sms.bank} ..${sms.accountToken} are switched off",
+                byChoice = true,
+            )
         }
 
         val account = resolveAccount(sms)
@@ -435,6 +511,10 @@ class SmsIngestor(
      * ICICI supplies nothing, so its balance can only be computed by arithmetic and
      * will drift with every message the phone never received. That is why ICICI is
      * prompted for reconciliation once per cycle.
+     *
+     * A recovered message can be older than what the balance already reflects. Its own figure
+     * was true on its own day, so it is only used when nothing newer has said better: a later
+     * bank balance, or one you checked yourself, stands.
      */
     private suspend fun applyBalance(account: Account, sms: ParsedSms) {
         // A credit card is a debt, and this app deliberately does not pretend to know how
@@ -444,6 +524,10 @@ class SmsIngestor(
         // present that as the whole of what you owe. The spending is recorded, which is the
         // part that matters. The balance stays out of it.
         if (account.kind == AccountKind.CREDIT_CARD) return
+
+        val since = dao.txnsForAccount(account.id).filter { it.occurredAt > sms.occurredAt }
+        if ((account.lastReconciledAt ?: 0L) > sms.occurredAt) return
+        if (since.any { row -> row.rawMessage?.let(::statesBalance) == true }) return
 
         val authoritative = sms.availableBalancePaise
         if (authoritative != null) {
@@ -457,7 +541,8 @@ class SmsIngestor(
             if (!account.providesBalance && !sms.accountWasAssumed) {
                 dao.updateAccount(account.copy(providesBalance = true))
             }
-            dao.setBalance(account.id, authoritative)
+            val movedSince = since.sumOf { if (it.direction == Direction.DEBIT) -it.amountPaise else it.amountPaise }
+            dao.setBalance(account.id, authoritative + movedSince)
             return
         }
         val delta = if (sms.direction == Direction.DEBIT) -sms.amountPaise else sms.amountPaise
@@ -470,11 +555,7 @@ class SmsIngestor(
      * and nothing is lost if you ignore the prompt forever.
      */
     private suspend fun resolveAccount(sms: ParsedSms): Account {
-        dao.findAccount(sms.bank, sms.accountToken)?.let { return it }
-        // Digits that belong to an account you already have - one you merged this into, or
-        // the debit card of a savings account. See AccountAlias.
-        dao.aliasFor(sms.bank, sms.accountToken)?.let { alias -> dao.accountById(alias.accountId) }
-            ?.let { return it }
+        accountFor(sms)?.let { return it }
         val created = Account(
             displayName = "${sms.bank} ..${sms.accountToken}",
             bank = sms.bank,
@@ -487,6 +568,19 @@ class SmsIngestor(
         )
         val id = dao.insertAccount(created)
         return created.copy(id = id)
+    }
+
+    /**
+     * The account a message is about, if you already have it. Digits can also belong to one
+     * you merged this into, or be the debit card of a savings account. See AccountAlias.
+     */
+    private suspend fun accountFor(sms: ParsedSms): Account? =
+        dao.findAccount(sms.bank, sms.accountToken)
+            ?: dao.aliasFor(sms.bank, sms.accountToken)?.let { dao.accountById(it.accountId) }
+
+    companion object {
+        /** Marks a tray entry only a person may file. Kept in the reason, which is free text. */
+        const val HELD = "check first: "
     }
 
     private suspend fun ensureCashAccount(): Account {

@@ -966,31 +966,21 @@ private val AMEX = listOf(
  * specific shape is listed first. Across banks it is irrelevant, because the sender header
  * has already narrowed the field to one bank's specs by the time these are reached.
  */
-private const val UNION_SHORT =
-    """Union\s+Bank\s+of\s+India\s+A/c\s*$ACCT\s+(?:DIR)\s*$CURRENCY\s*$A\s+on\s+$DATE\s+$TIME\s+by\s+\w+\s+(?<ref>\d{6,})\s+(?<payee>[^,]+?)\s*,\s*Bal"""
+private const val UNION_SHORT_CREDIT =
+    """Union\s+Bank\s+of\s+India\s+A/c\s*$ACCT\s+Cr\s*$CURRENCY\s*$A\s+on\s+$DATE\s+$TIME\s+by\s+\w+\s+(?<ref>\d{6,})\s+(?:Fvg?[.:]\s*)?(?<payee>[^,]+?)\s*,\s*Bal"""
 
 /**
- * Union's shorter template. UnionRule reads the older "Debited for Rs:" sentence, which is
- * the one that arrived on this phone; this one uses "Dr" and "Cr" and, unlike the older one,
- * names who was paid.
+ * The credit half of Union's shorter template. The debit half has arrived on the owner's own
+ * phone and is read by UnionRule; this one is still only known from a public sample.
  */
 private val UNION_RESEARCHED = listOf(
-    PatternSpec(
-        id = "UNION.short_debit.v1",
-        bank = "UNION",
-        tier = Tier.RESEARCHED,
-        direction = Direction.DEBIT,
-        // "Union Bank of India A/c*1197 Dr Rs166.00 on 15-11-26 21:26 by MB 2411824259 PVR CINEMAS, Bal Rs137.57 Not U?Call ..."
-        regex = ci(UNION_SHORT.replace("DIR", "Dr")),
-        evidence = "$DOC - ml/data/real.jsonl real-00404",
-    ),
     PatternSpec(
         id = "UNION.short_credit.v1",
         bank = "UNION",
         tier = Tier.RESEARCHED,
         direction = Direction.CREDIT,
         // "Union Bank of India A/c*4241 Cr Rs500.00 on 15-11-26 10:05 by MB 8781875471 SAMPLE SENDER, Bal Rs637.57 Not U?Call ..."
-        regex = ci(UNION_SHORT.replace("DIR", "Cr")),
+        regex = ci(UNION_SHORT_CREDIT),
         evidence = "$DOC - ml/data/real.jsonl real-00405",
     ),
 )

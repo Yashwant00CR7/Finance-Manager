@@ -153,6 +153,27 @@ private val COMPLETED_MOVEMENT = listOf(
     ),
 )
 
+/**
+ * A completed movement that is not itself the announcement: "debited from A/c", but not
+ * "will be debited from A/c" or "to be debited".
+ */
+private val ALREADY_MOVED = Regex(
+    """(?<!\bbe )(?<!\bget )(?<!\bnot )\b(?:debited|withdrawn|deducted|spent)\s+(?:from|on|using)\s+(?:your\s+|ur\s+)?(?:[A-Za-z]+\s+){0,4}?$ACCOUNT_WORD\s*(?:no\.?\s*|ending\s+)?[Xx*.]*\d{3,}""" +
+        """|\b$ACCOUNT_WORD\s*(?:no\.?\s*)?[Xx*.]*\d{3,}[Xx*]*\s+(?:is\s+|has\s+been\s+|was\s+)?(?:debited|Dr)\b""",
+    RegexOption.IGNORE_CASE,
+)
+private val PROMISES_A_CREDIT = Regex("""will\s+(?:be|get)\s+credited|to\s+be\s+credited""", RegexOption.IGNORE_CASE)
+
+/**
+ * Money that has left an account of yours, in a message that also says somebody will be
+ * credited: "Rs 500 debited from A/c XX4242. The payee will be credited in 2 hours." The
+ * promise used to discard the debit without a word. It is not booked unasked either, because
+ * a sentence saying two things is exactly the kind a pattern half reads.
+ */
+internal fun movedAndPromised(body: String): Boolean =
+    ALREADY_MOVED.containsMatchIn(body) && PROMISES_A_CREDIT.containsMatchIn(body) &&
+        NOT_YET_HAPPENED.none { it.containsMatchIn(PROMISES_A_CREDIT.replace(body, "")) }
+
 fun describesFutureOrOffer(body: String): String? {
     NOT_YET_HAPPENED.firstOrNull { it.containsMatchIn(body) }
         ?.let { return "future/promotional: ${it.pattern}" }

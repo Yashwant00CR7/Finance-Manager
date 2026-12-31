@@ -108,12 +108,6 @@ interface FinanceDao {
     @Query("SELECT EXISTS(SELECT 1 FROM pending_reviews WHERE rawMessage = :body)")
     suspend fun reviewHasRawMessage(body: String): Boolean
 
-    @Query("SELECT MAX(occurredAt) FROM transactions WHERE source = 'SMS'")
-    suspend fun latestSmsTxnAt(): Long?
-
-    @Query("SELECT MAX(receivedAt) FROM pending_reviews")
-    suspend fun latestReviewAt(): Long?
-
     // ----- transactions -----
     @Insert
     suspend fun insertTxn(txn: Txn): Long

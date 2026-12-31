@@ -24,7 +24,6 @@ import com.yk.finance.data.PendingReview
 import com.yk.finance.data.QuickAddSuggestion
 import com.yk.finance.data.SeenMessage
 import com.yk.finance.data.Txn
-import com.yk.finance.data.TxnSource
 import com.yk.finance.domain.ImportService
 import com.yk.finance.domain.Repository
 import com.yk.finance.parser.Direction
@@ -123,9 +122,6 @@ class InMemoryDao : FinanceDao {
     override suspend fun hasSeenBody(bodyKey: String) = seen.keys.any { it.first == bodyKey }
     override suspend fun txnHasRawMessage(body: String) = txns.values.any { it.rawMessage == body }
     override suspend fun reviewHasRawMessage(body: String) = reviews.values.any { it.rawMessage == body }
-    override suspend fun latestSmsTxnAt(): Long? =
-        txns.values.filter { it.source == TxnSource.SMS }.maxOfOrNull { it.occurredAt }
-    override suspend fun latestReviewAt(): Long? = reviews.values.maxOfOrNull { it.receivedAt }
 
     // ----- transactions -----
     override suspend fun insertTxn(txn: Txn): Long {

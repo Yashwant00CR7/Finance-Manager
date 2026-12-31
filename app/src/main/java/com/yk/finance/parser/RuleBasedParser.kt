@@ -92,6 +92,9 @@ class RuleBasedParser(
         // Checked before parsing: a mandate notice can be shaped exactly like a
         // completed debit, and booking it would invent money you never spent.
         describesFutureOrOffer(body)?.let { reason ->
+            if (movedAndPromised(body) && looksFinancial(body, bankKnown)) {
+                return ParseResult.NeedsReview(raw = body, sender = sender, reason = "also mentions a later credit")
+            }
             return ParseResult.Ignored(reason)
         }
 

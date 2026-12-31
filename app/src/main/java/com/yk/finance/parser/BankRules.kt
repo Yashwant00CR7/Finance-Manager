@@ -122,7 +122,7 @@ object IciciRule : BankRule {
 }
 
 /**
- * Union Bank. Verified against 3 real messages.
+ * Union Bank. Verified against 4 real messages, in two templates.
  *
  *   "A/c *8317 Credited for Rs:3000.00 on 16-09-2026 11:23:34 by Mob Bk
  *    ref no 634455667788 Avl Bal Rs:2841.37.Never Share OTP/PIN/CVV-Union Bank of India"
@@ -130,6 +130,14 @@ object IciciRule : BankRule {
  * Note the body contains "OTP" and "If not you, Call" on real transactions - neither
  * may ever be used as a rejection signal. Union masks to 4 digits and, unlike ICICI,
  * does supply Avl Bal, which is treated as ground truth for the balance.
+ *
+ * Its shorter debit, shown with synthetic values, names who was paid:
+ *
+ *   "Union Bank of India A/c*4242 Dr Rs250.00 on 29-12-26 21:25 by MB 123456789012
+ *    Fv.SAMPLE, Bal Rs12345.67 Not U?Call 18002333/SMS BLOCK 4242 to 0000000000"
+ *
+ * The credit twin ("Cr") has only been seen in a public sample, so it stays in
+ * BankPatterns.kt at the researched tier.
  */
 object UnionRule : BankRule {
     override val bank = "UNION"
@@ -146,6 +154,13 @@ object UnionRule : BankRule {
         RegexOption.IGNORE_CASE,
     )
 
+    // Tied to "Dr Rs... on <date>", so an OTP that quotes "A/c*4242 Dr Rs166.00" cannot match.
+    private val SHORT_DEBIT = Regex(
+        """A/c\s*(?:No\.?\s*)?[Xx*]*(\d+)\s+Dr\.?\s*$CURRENCY\s*$AMT\s+on\s+(\d{2}[-/]\d{2}[-/]\d{2,4})""" +
+            """(?:\s+(\d{2}:\d{2}(?::\d{2})?))?(?:\s+by\s+\w+\s+(\d{6,})(?:\s+(?:Fvg?[.:]\s*)?([^,]+?)\s*,\s*Bal\b)?)?""",
+        RegexOption.IGNORE_CASE,
+    )
+
     // NEFT references are alphanumeric ("SBIN426303123456"), and a digits-only pattern
     // silently left every NEFT credit with no reference to deduplicate on.
     private val REF = Regex("""ref\s*no\.?\s*(?=[A-Z]*\d)([A-Z0-9]{6,})""", RegexOption.IGNORE_CASE)
@@ -155,7 +170,7 @@ object UnionRule : BankRule {
         SENDER.containsMatchIn(sender) || MENTIONS.containsMatchIn(body)
 
     override fun tryParse(body: String, receivedAt: Long): ParsedSms? {
-        val m = TXN.find(body) ?: return null
+        val m = TXN.find(body) ?: return shortDebit(body, receivedAt)
         val amount = parseAmountToPaise(m.groupValues[3]) ?: return null
         val occurred = resolveOccurredAt(m.groupValues[4], m.groupValues.getOrNull(5), receivedAt)
         val direction = if (m.groupValues[2].equals("Debited", true)) Direction.DEBIT else Direction.CREDIT
@@ -175,6 +190,27 @@ object UnionRule : BankRule {
             reference = REF.find(body)?.groupValues?.get(1),
             availableBalancePaise = AVL_BAL.find(body)?.groupValues?.get(1)?.let(::parseAmountToPaise),
             channel = detectChannel(body, direction),
+            raw = body,
+        )
+    }
+
+    private fun shortDebit(body: String, receivedAt: Long): ParsedSms? {
+        val m = SHORT_DEBIT.find(body) ?: return null
+        val amount = parseAmountToPaise(m.groupValues[2]) ?: return null
+        val occurred = resolveOccurredAt(m.groupValues[3], m.groupValues[4].ifEmpty { null }, receivedAt)
+        return ParsedSms(
+            bank = bank,
+            accountToken = m.groupValues[1],
+            direction = Direction.DEBIT,
+            amountPaise = amount,
+            occurredAt = occurred.millis,
+            timeWasInferred = occurred.timeWasInferred,
+            payee = m.groupValues[6].trim().ifEmpty { null } ?: extractGenericPayee(body, Direction.DEBIT),
+            reference = m.groupValues[5].ifEmpty { null },
+            availableBalancePaise = DEFAULT_BALANCE_PATTERNS
+                .firstNotNullOfOrNull { it.find(body)?.groupValues?.get(1) }
+                ?.let(::parseAmountToPaise),
+            channel = detectChannel(body, Direction.DEBIT),
             raw = body,
         )
     }

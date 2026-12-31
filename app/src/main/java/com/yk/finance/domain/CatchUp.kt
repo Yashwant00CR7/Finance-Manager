@@ -29,6 +29,13 @@ fun interface InboxSource {
 /** Where the scan keeps its place between runs. Backed by Prefs on the device. */
 interface CatchUpState {
     var lastScanAt: Long?
+
+    /**
+     * Whether this install has had its one full look back. Separate from [lastScanAt] because
+     * versions up to 26 December 2026 started from the newest message already filed, so a phone
+     * that has scanned many times can still have an older gap nobody ever looked in.
+     */
+    var backfilled: Boolean
 }
 
 /**
@@ -58,6 +65,12 @@ object MessageKey {
 class MessageGate(
     private val dao: FinanceDao,
     private val ingestor: SmsIngestor,
+    /**
+     * Runs the claim and the filing as one database transaction. Android may kill the app
+     * between the two, and a claim left behind on its own marks a message as dealt with that
+     * never reached the ledger - lost to every later scan as well.
+     */
+    private val atomically: suspend (suspend () -> IngestOutcome?) -> IngestOutcome? = { it() },
 ) {
     private companion object {
         const val DAY = 24 * 60 * 60_000L
@@ -70,7 +83,21 @@ class MessageGate(
      * ledger row or in the tray. The scan sets it because messages processed before this
      * table existed have no row in it, and the first scan reaches back over some of them.
      */
-    suspend fun ingestOnce(msg: InboxSms, checkLedger: Boolean): IngestOutcome? {
+    suspend fun ingestOnce(msg: InboxSms, checkLedger: Boolean): IngestOutcome? =
+        atomically { claimAndIngest(msg, checkLedger) }
+
+    /**
+     * For a look the person asked for: a message that was seen before but has left nothing in
+     * the ledger or the tray is offered in the tray. An older version may have misread it, or
+     * it may have been deleted on purpose, and only they know which - so it is never booked.
+     */
+    suspend fun lookAgain(msg: InboxSms): IngestOutcome? =
+        ingestOnce(msg, checkLedger = true) ?: atomically {
+            if (dao.txnHasRawMessage(msg.body) || dao.reviewHasRawMessage(msg.body)) null
+            else ingestor.offerAgain(msg.sender, msg.body, msg.receivedAt)
+        }
+
+    private suspend fun claimAndIngest(msg: InboxSms, checkLedger: Boolean): IngestOutcome? {
         val key = MessageKey.of(msg.sender, msg.body)
         val sent = MessageKey.sentSeconds(msg.sentAt)
         val claim = SeenMessage(bodyKey = key, sentAt = sent, receivedAt = msg.receivedAt)
@@ -94,7 +121,11 @@ class MessageGate(
         if (dao.markSeen(claim) == -1L) return null
 
         return try {
-            ingestor.ingest(msg.sender, msg.body, msg.receivedAt)
+            val outcome = ingestor.ingest(msg.sender, msg.body, msg.receivedAt, recovered = checkLedger)
+            // Nothing was done with it, so there is nothing to guard against doing twice. Left
+            // unclaimed, it gets another chance once the app can read more than it does today.
+            if (outcome is IngestOutcome.Ignored && !outcome.byChoice) dao.unmarkSeen(key, sent)
+            outcome
         } catch (t: Throwable) {
             dao.unmarkSeen(key, sent)
             throw t
@@ -129,32 +160,38 @@ data class CatchUpReport(
  * This scan is the recovery: everything in the inbox since the last scan is put through
  * the same [MessageGate] the live receiver uses, so nothing is processed twice.
  *
- * The window: from the last scan, less a small overlap for messages the inbox wrote a
- * moment late. The first scan ever starts at the newest message the app had already
- * processed - its latest SMS transaction or tray entry - less a day, because a ledger time
- * can be a midday guess. It never reaches further back than [firstRunCapMillis].
+ * The window: from the last scan, less [overlapMillis] for messages the phone wrote to the
+ * inbox late or dated by when they were sent. The first scan covers all of [firstRunMillis].
+ * It used to start a day before the newest message already filed, which assumed that anything
+ * older had been filed too: one payment caught live hid every payment missed before it.
  */
 class CatchUp(
     private val dao: FinanceDao,
     private val gate: MessageGate,
     private val state: CatchUpState,
-    private val overlapMillis: Long = 10 * MINUTE,
-    private val firstRunCapMillis: Long = 30 * DAY,
-    private val firstRunMarginMillis: Long = DAY,
-    private val keepSeenMillis: Long = 60 * DAY,
+    private val overlapMillis: Long = 2 * DAY,
+    private val firstRunMillis: Long = 30 * DAY,
+    private val thoroughMillis: Long = 60 * DAY,
+    /** Longer than any window above, or a deleted payment could come back by itself. */
+    private val keepSeenMillis: Long = 180 * DAY,
 ) {
     /** App-open and power-saver-off can fire together; one scan at a time is enough. */
     private val mutex = Mutex()
 
-    suspend fun run(inbox: InboxSource, now: Long): CatchUpReport = mutex.withLock {
-        val from = windowStart(now)
+    /**
+     * [thorough] is the look a person asks for: further back, and offering again what was seen
+     * but is nowhere in the records. An inbox that cannot be read throws, and the scan's place
+     * is not moved, so the next one covers the same stretch.
+     */
+    suspend fun run(inbox: InboxSource, now: Long, thorough: Boolean = false): CatchUpReport = mutex.withLock {
+        val from = if (thorough) now - thoroughMillis else windowStart(now)
         val messages = inbox.messagesSince(from)
         var report = CatchUpReport(scanned = messages.size)
         var earliestFailure: Long? = null
 
         for (msg in messages) {
             val outcome = try {
-                gate.ingestOnce(msg, checkLedger = true)
+                if (thorough) gate.lookAgain(msg) else gate.ingestOnce(msg, checkLedger = true)
             } catch (t: Throwable) {
                 report = report.copy(failed = report.failed + 1)
                 if (earliestFailure == null) earliestFailure = msg.receivedAt
@@ -178,18 +215,15 @@ class CatchUp(
         // A message that failed was released by the gate; starting the next scan just
         // before it is what gives it another chance.
         state.lastScanAt = earliestFailure?.let { it - 1 } ?: now
+        state.backfilled = true
         dao.pruneSeen(now - keepSeenMillis)
         report
     }
 
-    internal suspend fun windowStartForTest(now: Long): Long = windowStart(now)
-
-    private suspend fun windowStart(now: Long): Long {
-        state.lastScanAt?.let { return minOf(it, now) - overlapMillis }
-        val floor = now - firstRunCapMillis
-        val newest = listOfNotNull(dao.latestSmsTxnAt(), dao.latestReviewAt()).maxOrNull()
-            ?: return floor
-        return maxOf(floor, newest - firstRunMarginMillis)
+    private fun windowStart(now: Long): Long {
+        val last = state.lastScanAt
+        if (last == null || !state.backfilled) return now - firstRunMillis
+        return minOf(last, now) - overlapMillis
     }
 
     companion object {

@@ -38,9 +38,20 @@ object CatchUpAlert {
         }
         return Announcement(
             title = title,
-            body = "Missed while the phone was saving power. " + parts.joinToString(" · "),
+            body = "Found in your messages. " + parts.joinToString(" · "),
         )
     }
+
+    /** The on-screen answer to a look the person asked for, which always says something. */
+    fun describe(report: CatchUpReport?): String = when {
+        report == null -> "The messages could not be read. Check the SMS permission and try again."
+        report.scanned == 0 ->
+            "The phone showed the app no messages at all. Some phones have a second permission for " +
+                "bank messages, often called service or notification SMS. Turn it on in app settings."
+        report.recovered == 0 -> "Looked at ${report.scanned} messages. Nothing is missing."
+        else -> "Looked at ${report.scanned} messages. Added ${report.recorded + report.transfers}, " +
+            "and ${report.needReview} waiting in the Inbox."
+    } + if ((report?.failed ?: 0) > 0) " ${report?.failed} could not be handled and will be tried again." else ""
 
     fun notify(context: Context, report: CatchUpReport) {
         val said = compose(report) ?: return

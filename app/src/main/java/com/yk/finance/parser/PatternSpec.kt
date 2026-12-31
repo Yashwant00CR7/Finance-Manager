@@ -206,6 +206,9 @@ internal val DEFAULT_BALANCE_PATTERNS: List<Regex> = listOf(
     Regex("""\bBAL[-:.\s]*$CURRENCY\s*$AMOUNT_GROUP""", RegexOption.IGNORE_CASE),
 )
 
+/** Whether a message prints the balance of the account it is about. */
+internal fun statesBalance(body: String): Boolean = DEFAULT_BALANCE_PATTERNS.any { it.containsMatchIn(body) }
+
 /**
  * Remaining credit on a card. Kept strictly apart from the balance labels: this is money the
  * bank will lend, and adding it to a net worth would turn a debt into an asset.

@@ -224,7 +224,8 @@ REJECTED`, and all of them are counted.
 
 ### No network, and the build proves it
 
-The app holds three permissions: `RECEIVE_SMS`, `READ_SMS` and `POST_NOTIFICATIONS`. It
+The app asks for three permissions: `RECEIVE_SMS`, `READ_SMS` and `POST_NOTIFICATIONS`, and
+holds `RECEIVE_BOOT_COMPLETED` so it can look for missed messages after a restart. It
 does **not** hold `INTERNET`, and that is enforced rather than promised:
 
 ```kotlin
@@ -246,12 +247,12 @@ comment.
 "Your bank messages cannot leave this phone" is checkable by anyone with `aapt`. That is
 a very different claim from one you have to take on trust.
 
-`READ_SMS` exists for one job: catching up after power saving. Several phones' power-saving
-modes stop delivering incoming SMS to apps, so a bank alert reaches the inbox but never
-reaches this app. When you open the app, when power saving is switched off, and when the
-widget redraws, the app reads inbox messages newer than its last scan and puts them
-through the same parser and duplicate checks as a live message. The first scan goes back
-no further than your newest recorded bank transaction, and never more than 30 days. It
+`READ_SMS` exists for one job: finding bank messages the app was never handed. Several
+phones' power-saving modes stop delivering incoming SMS to apps, so a bank alert reaches the
+inbox but never reaches this app. When you open the app, shortly after the inbox changes,
+after a restart, and when power saving is switched off, the app reads recent inbox messages
+and puts them through the same parser and duplicate checks as a live message. The first scan
+covers the last 30 days; "Look for missed messages" in Settings covers 60. It
 reads only the inbox, never sent messages or drafts. Without `INTERNET`, nothing it reads
 can leave the phone. Deny `READ_SMS` and the app works exactly as before, live messages
 only.

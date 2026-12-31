@@ -19,11 +19,14 @@ fun canReadInbox(context: Context): Boolean =
  *
  * Only the inbox, never sent messages or drafts, and only four columns. Multipart messages
  * are already joined here, which matches what the live receiver builds from its PDUs.
+ *
+ * Throws when the inbox cannot be read. It used to answer with an empty list, and the scan
+ * took that for "no new messages", moved its place forward and never looked there again.
  */
 class InboxReader(private val context: Context) : InboxSource {
 
     override suspend fun messagesSince(fromMillis: Long): List<InboxSms> = withContext(Dispatchers.IO) {
-        if (!canReadInbox(context)) return@withContext emptyList()
+        check(canReadInbox(context)) { "no permission to read the inbox" }
         val projection = arrayOf(
             Telephony.Sms.ADDRESS,
             Telephony.Sms.BODY,
@@ -31,26 +34,27 @@ class InboxReader(private val context: Context) : InboxSource {
             Telephony.Sms.DATE_SENT,
         )
         val out = mutableListOf<InboxSms>()
-        runCatching {
+        val cursor = checkNotNull(
             context.contentResolver.query(
                 Telephony.Sms.Inbox.CONTENT_URI,
                 projection,
                 "${Telephony.Sms.DATE} > ?",
                 arrayOf(fromMillis.toString()),
                 "${Telephony.Sms.DATE} ASC",
-            )?.use { c ->
-                val address = c.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
-                val body = c.getColumnIndexOrThrow(Telephony.Sms.BODY)
-                val date = c.getColumnIndexOrThrow(Telephony.Sms.DATE)
-                val sent = c.getColumnIndexOrThrow(Telephony.Sms.DATE_SENT)
-                while (c.moveToNext()) {
-                    out += InboxSms(
-                        sender = c.getString(address).orEmpty(),
-                        body = c.getString(body).orEmpty(),
-                        sentAt = c.getLong(sent),
-                        receivedAt = c.getLong(date),
-                    )
-                }
+            ),
+        ) { "the inbox did not answer" }
+        cursor.use { c ->
+            val address = c.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
+            val body = c.getColumnIndexOrThrow(Telephony.Sms.BODY)
+            val date = c.getColumnIndexOrThrow(Telephony.Sms.DATE)
+            val sent = c.getColumnIndexOrThrow(Telephony.Sms.DATE_SENT)
+            while (c.moveToNext()) {
+                out += InboxSms(
+                    sender = c.getString(address).orEmpty(),
+                    body = c.getString(body).orEmpty(),
+                    sentAt = c.getLong(sent),
+                    receivedAt = c.getLong(date),
+                )
             }
         }
         out

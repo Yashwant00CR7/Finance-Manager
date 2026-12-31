@@ -335,12 +335,6 @@ val BANK_FIXTURES: List<Fixture> = listOf(
         "ICICI", Direction.DEBIT, 64_900, "", payee = "Netflix Entertainment Ser", source = PW,
     ),
     Fixture(
-        "UNION.short_debit.v1", "JX-UNIONB-S",
-        "Union Bank of India A/c*1197 Dr Rs166.00 on 15-11-26 21:26 by MB 2411824259 PVR CINEMAS, Bal Rs137.57 " +
-            "Not U?Call 45615753/SMS BLOCK 1234 to 2422420598",
-        "UNION", Direction.DEBIT, 16_600, "1197", payee = "PVR CINEMAS", source = CORPUS,
-    ),
-    Fixture(
         "UNION.short_credit.v1", "JX-UNIONB-S",
         "Union Bank of India A/c*4241 Cr Rs500.00 on 15-11-26 10:05 by MB 8781875471 SAMPLE SENDER, Bal Rs637.57 " +
             "Not U?Call 7888908618",

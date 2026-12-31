@@ -89,6 +89,8 @@ class SmsReceiver : BroadcastReceiver() {
                 // outcome the whole design is built to avoid.
                 Log.e(TAG, "ingest failed for sender=$sender", t)
             } finally {
+                // One message getting through is a sign the ones before it can be looked for.
+                app.requestCatchUp()
                 pending.finish()
             }
         }
